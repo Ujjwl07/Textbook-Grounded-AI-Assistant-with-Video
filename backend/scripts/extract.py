@@ -2,6 +2,7 @@ import os
 os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
 
 import argparse
+import asyncio
 import json
 import fitz
 import pymupdf4llm
@@ -24,8 +25,6 @@ from ncert_chapters import lookup_chapter  # noqa: E402
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-QDRANT_URL        = os.getenv("QDRANT_URL")
-QDRANT_API_KEY    = os.getenv("QDRANT_API_KEY")
 QDRANT_COLLECTION = os.getenv("QDRANT_COLLECTION") or "textbook_chunks"
 EMBEDDING_MODEL   = os.getenv("EMBEDDING_MODEL") or "all-MiniLM-L6-v2"
 EMBEDDING_DIM     = 384
@@ -61,9 +60,13 @@ def get_model() -> SentenceTransformer:
 
 
 def get_qdrant_client() -> QdrantClient:
-    if not QDRANT_URL or not QDRANT_API_KEY:
-        raise EnvironmentError("\nQDRANT_URL / QDRANT_API_KEY missing in backend/.env\n")
-    return QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=60)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.database.qdrant import get_runtime_qdrant_client
+    from app.services.runtime_key_store import load_keys_for_cli
+
+    asyncio.run(load_keys_for_cli())
+    return get_runtime_qdrant_client()
+
 
 
 def ensure_collection(client: QdrantClient):

@@ -45,6 +45,8 @@ from qdrant_client.models import (
 )
 
 from app.core.config import get_settings
+from app.core.runtime_keys import MissingProviderKey
+from app.database.qdrant import get_runtime_qdrant_client
 
 logger = logging.getLogger(__name__)
 
@@ -151,15 +153,9 @@ class NCERTRetriever:
 
     @property
     def client(self) -> QdrantClient:
-        if self._client is None:
-            if not self.settings.qdrant_url:
-                raise RuntimeError("QDRANT_URL is not configured")
-            self._client = QdrantClient(
-                url=self.settings.qdrant_url,
-                api_key=self.settings.qdrant_api_key or None,
-                timeout=60,
-            )
-        return self._client
+        if self._client is not None:
+            return self._client
+        return get_runtime_qdrant_client()
 
     @property
     def model(self):
@@ -252,8 +248,9 @@ class NCERTRetriever:
             include_out_of_scope=include_out_of_scope,
         )
 
+        client = self.client
         vector = self.model.encode(query, normalize_embeddings=True).tolist()
-        response = self.client.query_points(
+        response = client.query_points(
             collection_name=self.collection,
             query=vector,
             limit=top_k,
@@ -982,6 +979,8 @@ class TextbookRetriever:
             scope = self.retriever.find_topic_scope(
                 query, subject=subject, class_level=class_level, min_score=0.0
             )
+        except MissingProviderKey:
+            raise
         except Exception as exc:
             logger.warning("Topic scope resolution failed for %r: %s", query, exc)
 

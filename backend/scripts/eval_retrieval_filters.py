@@ -20,6 +20,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.services.runtime_key_store import load_keys_for_cli
 from app.rag.retriever import NCERTRetriever  # noqa: E402
 
 # Each case names the subject a NEET student is asking about and the class the
@@ -71,6 +72,9 @@ def run(retriever, case, filtered: bool):
 
 
 def main() -> None:
+    import asyncio
+
+    asyncio.run(load_keys_for_cli())
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:

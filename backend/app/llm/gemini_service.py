@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from app.core.config import get_settings
+from app.core.runtime_keys import runtime_value
 from app.llm.llm_router import AllProvidersFailedError, LLMRequestError, acall_llm, is_task_configured
 
 logger = logging.getLogger("textbook_assistant.gemini")
@@ -129,7 +130,7 @@ class GeminiLLMService:
 
     @property
     def api_key(self) -> str:
-        return self.settings.gemini_api_key
+        return runtime_value("GEMINI_API_KEY")
 
     @property
     def model(self) -> str:

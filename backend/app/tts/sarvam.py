@@ -16,6 +16,7 @@ import re
 import httpx
 
 from app.core.config import get_settings
+from app.core.runtime_keys import require_runtime_values
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +42,6 @@ _translations: dict = {}
 
 class SarvamError(RuntimeError):
     pass
-
-
-def is_configured() -> bool:
-    return bool(get_settings().sarvam_api_key)
 
 
 def _split(text: str, limit: int) -> list:
@@ -75,10 +72,9 @@ def _split(text: str, limit: int) -> list:
 
 async def _post(path: str, payload: dict) -> dict:
     settings = get_settings()
-    if not settings.sarvam_api_key:
-        raise SarvamError("SARVAM_API_KEY is not set, so only English lessons can be made.")
+    (api_key,) = require_runtime_values("SARVAM_API_KEY")
     url = settings.sarvam_base_url.rstrip("/") + path
-    headers = {"api-subscription-key": settings.sarvam_api_key}
+    headers = {"api-subscription-key": api_key}
     last = None
     for attempt in range(1, ATTEMPTS + 1):
         try:

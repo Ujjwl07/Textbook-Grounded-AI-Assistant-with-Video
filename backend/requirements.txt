@@ -14,6 +14,7 @@ pydantic-settings>=2.3.0
 motor>=3.5.0
 cloudinary>=1.40.0
 python-jose[cryptography]>=3.3.0
+cryptography>=3.4  # encrypted MongoDB provider credential overrides
 clerk-backend-api>=7.1.0   # Clerk session-token verification + user lookup
 
 # --- Video & media engineering (Purnika) ---

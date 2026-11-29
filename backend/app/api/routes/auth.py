@@ -1,9 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 
 from app.models.schemas import AdminCreateRequest, UserPublic
-from app.services.auth_service import auth_service, get_current_user
+from app.services.auth_service import auth_service, get_current_user, require_admin
 from app.services.database import database
 
 # Sign-in and sign-up are handled by Clerk on the frontend; these routes only
@@ -33,8 +33,6 @@ async def create_media_token(current_user: dict = Depends(get_current_user)) -> 
 
 
 @router.post("/admins", status_code=201)
-async def create_admin(request: AdminCreateRequest, current_user: dict = Depends(get_current_user)):
-    if not current_user.get("is_admin"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can create new admins")
+async def create_admin(request: AdminCreateRequest, _: dict = Depends(require_admin)):
     await database.add_admin(request.email)
     return {"message": f"Successfully added {request.email} as an admin"}

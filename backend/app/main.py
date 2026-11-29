@@ -1,20 +1,38 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, dashboard, generation, health, query, quiz, videos
+from app.api.routes import auth, dashboard, generation, health, query, quiz, runtime_keys, videos
 from app.core.config import get_settings
+from app.core.runtime_keys import MissingProviderKey
 from app.services.database import DatabaseUnavailable, database
+from app.services.runtime_key_store import runtime_key_store
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await database.connect()
-    yield
-    await database.close()
+    refresh_task = None
+    try:
+        if runtime_key_store.enabled:
+            try:
+                await runtime_key_store.refresh()
+            except DatabaseUnavailable:
+                logging.getLogger(__name__).warning(
+                    "Provider credentials could not be loaded from MongoDB. Provider operations will report missing credentials until refresh."
+                )
+            refresh_task = asyncio.create_task(runtime_key_store.watch())
+        yield
+    finally:
+        if refresh_task:
+            refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh_task
+        await database.close()
 
 
 settings = get_settings()
@@ -66,6 +84,11 @@ async def database_unavailable(request: Request, exc: DatabaseUnavailable) -> JS
     )
 
 
+@app.exception_handler(MissingProviderKey)
+async def missing_provider_key(request: Request, exc: MissingProviderKey) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -81,3 +104,4 @@ app.include_router(generation.router, prefix=settings.api_prefix)
 app.include_router(videos.router, prefix=settings.api_prefix)
 app.include_router(quiz.router, prefix=settings.api_prefix)
 app.include_router(dashboard.router, prefix=settings.api_prefix)
+app.include_router(runtime_keys.router, prefix=settings.api_prefix)

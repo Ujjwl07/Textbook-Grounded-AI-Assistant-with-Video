@@ -61,8 +61,11 @@ class DatabaseManager:
             logger.error(f"MongoDB connection failed: {exc}")
 
     async def close(self) -> None:
-        if self.client:
+        if self.client is not None:
             self.client.close()
+        self.client = None
+        self.db = None
+        self.enabled = False
 
     async def get_user_by_email(self, email: str) -> Optional[dict]:
         await self._ensure_db()
@@ -86,13 +89,19 @@ class DatabaseManager:
         return user
 
     async def setup_admin_seed(self) -> None:
-        count = await self.db.admins.count_documents({})
-        if count == 0:
-            await self.db.admins.insert_one({"email": "admin@admin.com", "created_at": datetime.utcnow()})
+        email = self.settings.admin_bootstrap_email.lower().strip()
+        if email:
+            await self.db.admins.update_one(
+                {"email": email}, {"$setOnInsert": {"created_at": datetime.utcnow()}}, upsert=True
+            )
 
     async def is_user_admin(self, email: str) -> bool:
         await self._ensure_db()
-        admin = await self.db.admins.find_one({"email": email.lower().strip()})
+        email = email.lower().strip()
+        # Ignore the placeholder administrator seeded by older releases.
+        if email == "admin@admin.com" and email != self.settings.admin_bootstrap_email.lower().strip():
+            return False
+        admin = await self.db.admins.find_one({"email": email})
         return bool(admin)
 
     async def add_admin(self, email: str) -> None:

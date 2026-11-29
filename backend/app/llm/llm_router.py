@@ -34,11 +34,14 @@ import random
 import re
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
+
+from app.core.runtime_keys import runtime_values
 
 # backend/.env, wherever the process was started from. Keys are never hardcoded.
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -196,6 +199,8 @@ class _Skip(Exception):
 # --------------------------------------------------------------------------
 @dataclass
 class _State:
+    keys: Tuple[str, ...] = field(repr=False)
+    limiters: Dict[Tuple[str, str], _Limiter] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     cooldown_until: Dict[str, float] = field(default_factory=dict)
     cache: Dict[str, Tuple[float, str, str]] = field(default_factory=dict)  # key -> (expires, text, provider)
@@ -239,17 +244,32 @@ class _Limiter:
             ticket[1] = float(actual_tokens)
 
 
-_state = _State()
-_limiters: Dict[Tuple[str, str], _Limiter] = {}
+_provider_names = tuple(PROVIDERS)
+_key_names = tuple(PROVIDERS[provider]["api_key_env"] for provider in _provider_names)
+_generation_lock = threading.Lock()
+_generation = _State(())
+_request_state: ContextVar[Optional[_State]] = ContextVar("llm_request_state", default=None)
 _usage = threading.local()  # total_tokens of the last completion on this thread
 
 
-def _limiter(provider: str, model: str) -> _Limiter:
+def _current_state() -> _State:
+    current = _request_state.get()
+    if current is not None:
+        return current
+    global _generation
+    with _generation_lock:
+        keys = tuple(key.strip() for key in runtime_values(*_key_names))
+        if keys != _generation.keys:
+            _generation = _State(keys)
+        return _generation
+
+
+def _limiter(state: _State, provider: str, model: str) -> _Limiter:
     key = (provider, model)
-    if key not in _limiters:
+    if key not in state.limiters:
         cfg = LIMITS.get(provider, {})
-        _limiters[key] = _Limiter(cfg.get("concurrency", 2), cfg.get("tpm"))
-    return _limiters[key]
+        state.limiters[key] = _Limiter(cfg.get("concurrency", 2), cfg.get("tpm"))
+    return state.limiters[key]
 
 
 def _estimate_tokens(task: str, prompt: str, system: Optional[str], max_tokens: int) -> int:
@@ -259,16 +279,14 @@ _sleep: Callable[[float], None] = time.sleep
 
 
 def reset_state() -> None:
-    """Forget cooldowns, cache and clients (used by tests and after key changes)."""
-    with _state.lock:
-        _state.cooldown_until.clear()
-        _state.cache.clear()
-        _state.clients.clear()
-        _limiters.clear()
+    """Forget cooldowns, cache and clients for subsequent requests."""
+    global _generation
+    with _generation_lock:
+        _generation = _State(())
 
 
 def _api_key(provider: str) -> str:
-    return (os.getenv(PROVIDERS[provider]["api_key_env"]) or "").strip()
+    return _current_state().keys[_provider_names.index(provider)]
 
 
 def is_configured(provider: str) -> bool:
@@ -281,33 +299,36 @@ def is_task_configured(task: str) -> bool:
 
 
 def cooldown_remaining(provider: str) -> float:
-    with _state.lock:
-        return max(0.0, _state.cooldown_until.get(provider, 0.0) - _clock())
+    state = _current_state()
+    with state.lock:
+        return max(0.0, state.cooldown_until.get(provider, 0.0) - _clock())
 
 
 def _start_cooldown(provider: str, seconds: float, why: str) -> None:
-    with _state.lock:
+    state = _current_state()
+    with state.lock:
         until = _clock() + seconds
         # Never shorten an existing (e.g. daily) cooldown.
-        _state.cooldown_until[provider] = max(until, _state.cooldown_until.get(provider, 0.0))
+        state.cooldown_until[provider] = max(until, state.cooldown_until.get(provider, 0.0))
     logger.warning("LLM router: %s cooling down for %.0fs (%s)", provider, seconds, why)
 
 
 def _client(provider: str):
     """One OpenAI SDK client per provider, created lazily."""
-    with _state.lock:
-        client = _state.clients.get(provider)
+    state = _current_state()
+    with state.lock:
+        client = state.clients.get(provider)
         if client is None:
             from openai import OpenAI  # imported here so tests can stub _create_completion
 
             cfg = PROVIDERS[provider]
             client = OpenAI(
-                api_key=_api_key(provider),
+                api_key=state.keys[_provider_names.index(provider)],
                 base_url=cfg["base_url"],
                 max_retries=0,  # the router decides when to retry
                 default_headers=cfg.get("headers"),
             )
-            _state.clients[provider] = client
+            state.clients[provider] = client
         return client
 
 
@@ -467,14 +488,25 @@ def call_llm_with_provider(task: str, prompt: str, *, system: Optional[str] = No
                            json_mode: bool = False, max_tokens: int = 1024,
                            use_cache: bool = True) -> Tuple[str, str]:
     """Like ``call_llm`` but also returns which provider answered."""
+    # Keep in-flight retries on their original keys and quota state after rotation.
+    state = _current_state()
+    token = _request_state.set(state)
+    try:
+        return _call_with_state(state, task, prompt, system, json_mode, max_tokens, use_cache)
+    finally:
+        _request_state.reset(token)
+
+
+def _call_with_state(state: _State, task: str, prompt: str, system: Optional[str],
+                     json_mode: bool, max_tokens: int, use_cache: bool) -> Tuple[str, str]:
     if task not in ROUTES:
         raise ValueError(f"Unknown LLM task '{task}'. Known tasks: {', '.join(ROUTES)}")
     max_tokens = max(1, min(int(max_tokens), MAX_TOKENS_CAP))
 
     key = hashlib.sha256(json.dumps([task, system, prompt, json_mode, max_tokens]).encode()).hexdigest()
     if use_cache:
-        with _state.lock:
-            hit = _state.cache.get(key)
+        with state.lock:
+            hit = state.cache.get(key)
             if hit and hit[0] > _clock():
                 logger.info("LLM router: %s served from cache (originally %s)", task, hit[2])
                 return hit[1], hit[2]
@@ -494,7 +526,7 @@ def call_llm_with_provider(task: str, prompt: str, *, system: Optional[str] = No
                 failures.append((provider, dead[provider]))
                 continue
             if not is_configured(provider):
-                failures.append((provider, "no API key"))
+                failures.append((provider, "no API key configured in MongoDB"))
                 continue
             cooling = cooldown_remaining(provider)
             if cooling > 0:
@@ -502,8 +534,8 @@ def call_llm_with_provider(task: str, prompt: str, *, system: Optional[str] = No
                 retry_in.append(cooling)
                 continue
             model = PROVIDERS[provider]["models"][size]
-            limiter = _limiter(provider, model)
-            with _state.lock:
+            with state.lock:
+                limiter = _limiter(state, provider, model)
                 ticket, busy_for = limiter.try_acquire(estimate, _clock())
             if ticket is None:
                 failures.append((provider, "busy (request queue full)"))
@@ -525,7 +557,7 @@ def call_llm_with_provider(task: str, prompt: str, *, system: Optional[str] = No
                 logger.error("LLM router: %s via %s (%s) was rejected; not falling back", task, provider, model)
                 raise
             finally:
-                with _state.lock:
+                with state.lock:
                     limiter.release(ticket, getattr(_usage, "total", None))
 
             skipped = f" after {', '.join(name for name, _ in failures)} failed" if failures else ""
@@ -533,12 +565,12 @@ def call_llm_with_provider(task: str, prompt: str, *, system: Optional[str] = No
             logger.info("LLM router: %s answered by %s (%s) in %.1fs%s%s",
                         task, provider, model, time.perf_counter() - started, queued, skipped)
             if use_cache:
-                with _state.lock:
-                    if len(_state.cache) >= CACHE_MAX_ENTRIES:
+                with state.lock:
+                    if len(state.cache) >= CACHE_MAX_ENTRIES:
                         now = _clock()
-                        for stale in [k for k, v in _state.cache.items() if v[0] <= now] or list(_state.cache)[:32]:
-                            _state.cache.pop(stale, None)
-                    _state.cache[key] = (_clock() + CACHE_TTL_SECONDS, text, provider)
+                        for stale in [k for k, v in state.cache.items() if v[0] <= now] or list(state.cache)[:32]:
+                            state.cache.pop(stale, None)
+                    state.cache[key] = (_clock() + CACHE_TTL_SECONDS, text, provider)
             return text, provider
 
         # Nobody could answer right now. Wait for the soonest provider to free
