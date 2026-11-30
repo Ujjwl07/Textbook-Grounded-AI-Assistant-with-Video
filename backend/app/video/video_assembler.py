@@ -469,7 +469,10 @@ class VideoAssembler:
                       "preset": self.settings.video_preset, "threads": threads,
                       "portrait": orientation == "portrait", "caption_language": caption_language}
 
-            jobs = []
+            from app.video import doodle, manim_renderer
+            from app.video.slide_generator import LANDSCAPE, LAYOUTS
+
+            jobs, panels = [], []
             with timer.time("slide_render"):
                 bookends = {
                     "intro": {"part": "HOOK", "slide_title": f"NEET Preparation: {subject.title()}",
@@ -498,9 +501,45 @@ class VideoAssembler:
                                  "animation_type": scene.get("animation_type"),
                                  "word_boundaries": audio_results[i].get("caption_words", []),
                                  "out_path": str(temp_dir / f"seg_{i + 1:03d}.mp4")})
+                    if os.environ.get("VIDEO_AVATAR", "1") != "0":
+                        jobs[-1].update({"avatar": True, "narration": voice_texts[i],
+                                         "accent": list(self.slide_renderer.resolve_theme(scene)["accent"][:3])})
+                    spec = doodle.build_spec(scene, audio_results[i].get("caption_words", []), duration, orientation,
+                                             self.settings.video_fps,
+                                             Path(self.settings.video_output_dir) / "icon_cache")
+                    if spec:
+                        panels.append((jobs[-1], spec, scene, doodle.AREA[orientation][:2], i))
+                        continue
+                    vx0, vy0, vx1, vy1 = LAYOUTS.get(orientation, LANDSCAPE).visual
+                    spec = manim_renderer.build_spec(scene, self.slide_renderer.resolve_theme(scene), duration,
+                                                     (vx1 - vx0, vy1 - vy0), self.settings.video_fps)
+                    if spec:
+                        panels.append((jobs[-1], spec, scene, (vx0, vy0), i))
                 jobs.append({**common, "kind": "bookend", "slide_path": bookends["outro"],
                              "duration": bookend,
                              "out_path": str(temp_dir / f"seg_{len(scenes) + 1:03d}.mp4")})
+
+            # Panels are drawn before encoding and at most 3 at a time: inside the
+            # encoder processes they ran the machine out of memory.
+            if panels:
+                from concurrent.futures import ThreadPoolExecutor
+
+                report("render", len(scenes), len(scenes), "Animating diagrams")
+                cache = str(Path(self.settings.video_output_dir) / "manim_cache")
+                with timer.time("manim"), ThreadPoolExecutor(max_workers=3) as pool:
+                    drawn = await asyncio.gather(*[
+                        asyncio.get_running_loop().run_in_executor(pool, manim_renderer.render_panel, p[1], cache)
+                        for p in panels])
+                for (job, _spec, scene, origin, i), frames in zip(panels, drawn):
+                    if frames:
+                        # Same slide with an empty panel, for the animation to sit on.
+                        path = str(temp_dir / f"slide_{i}_base.png")
+                        self.slide_renderer.render_scene_slide({**scene, "visual_type": "none"}, path,
+                                                               orientation=orientation)
+                        job.update({"base_path": path, "panel_frames": frames, "panel_origin": list(origin)})
+                        if _spec["template"] == "doodle":
+                            # Any zoom would crop the board and blur the lines.
+                            job["animation_type"] = "slide_left"
 
             logger.info("Encoding %s segments in %s processes (%s x264 threads each)",
                         len(jobs), workers, threads)

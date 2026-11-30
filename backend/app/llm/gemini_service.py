@@ -280,6 +280,22 @@ across the video makes every slide look identical.
   formula      {{"title": "..."}} plus a top-level "formula_latex"
   alert        {{"caption": "The trap, in a few words"}}
 
+The CONCEPT scene MUST also carry "animation_data", an animated diagram of THIS
+topic's own structure or mechanism, and an EXAMPLE scene may. Use one of:
+
+  {{"type": "orbit", "title": "What is drawn", "center": "Term", "rings": [{{"label": "Term", "count": 2}}]}}
+    ONLY for things that physically circle a centre (electrons in the shells of
+    one named atom, planets, moons); never categories or lists. 1-4 rings, inner
+    first; count is the real number of bodies on that ring. "title" names the exact
+    example drawn, such as which element.
+  {{"type": "graph", "nodes": ["Term", "Term", "Term"],
+    "edges": [{{"from": "Term", "to": "Term", "label": "verb"}}]}}
+    parts, causes, inputs and outputs, or a cycle. 2-6 nodes, at most 8 edges in
+    the order the narration explains them; "from"/"to" repeat a node exactly.
+  {{"type": "plot", "title": "What is drawn", "x_label": "Quantity (unit)", "y_label": "Quantity (unit)", "points": [[0, 0], [1, 2], [2, 4]]}}
+    how one quantity varies with another. 8-30 points computed from a relation in
+    the context; never invent data.
+
 Rules that matter:
 - "slide_bullets": at most 3, each under 110 characters, each able to stand
   alone. Never open a bullet with "However", "This" or "It".
@@ -381,6 +397,7 @@ Output ONLY the JSON object {{"scenes": [...]}} without any markdown wrappers or
                         "narration_text": str(s.get("narration_text", "")),
                         "visual_type": str(s.get("visual_type") or _DEFAULT_VISUAL.get(part, "checklist")),
                         "visual_data": s.get("visual_data") or {},
+                        "animation_data": s.get("animation_data") if isinstance(s.get("animation_data"), dict) else None,
                         "formula_latex": s.get("formula_latex"),
                         "animation_type": str(s.get("animation_type", "fade_in")),
                         "duration_hint_seconds": s.get("duration_hint_seconds"),

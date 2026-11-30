@@ -6,12 +6,16 @@ joined with FFmpeg's concat demuxer without re-encoding. MoviePy builds every
 frame in single-threaded Python, so this is what lets generation use all cores.
 """
 
+import logging
 import os
 import subprocess
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 AUDIO_FPS = 44100
 
@@ -25,6 +29,28 @@ def _silence(duration):
         return np.zeros((len(t), 2))
 
     return AudioClip(make_frame, duration=duration, fps=AUDIO_FPS)
+
+
+def _with_panel(job, duration):
+    """The slide with its Manim frames composited into the visual panel."""
+    from PIL import Image
+    from moviepy.editor import VideoClip
+
+    base = Image.open(job["base_path"]).convert("RGB")
+    frames, origin, fps = job["panel_frames"], tuple(job["panel_origin"]), job["fps"]
+    last = {}
+
+    def make_frame(t):
+        path = frames[min(len(frames) - 1, int(t * fps + 1e-6))]
+        if last.get("path") != path:
+            img = base.copy()
+            with Image.open(path) as panel:
+                panel = panel.convert("RGBA")
+                img.paste(panel, origin, panel)
+            last.update(path=path, frame=np.array(img))
+        return last["frame"]
+
+    return VideoClip(make_frame, duration=duration)
 
 
 def encode_segment(job: dict) -> str:
@@ -50,6 +76,8 @@ def encode_segment(job: dict) -> str:
         clip = apply_fade_in_out(clip, fade_in_duration=0.5, fade_out_duration=0.5)
         audio = None
     else:
+        if job.get("panel_frames"):
+            clip = _with_panel(job, duration)
         clip = apply_scene_animation(clip, job.get("animation_type"), duration, size=size)
         if job.get("word_boundaries"):
             if job.get("portrait"):
@@ -60,6 +88,15 @@ def encode_segment(job: dict) -> str:
             else:
                 engine = SubtitleEngine(language=job.get("caption_language", "en-IN"))
             clip = engine.burn_onto(clip, job["word_boundaries"], duration, size=size)
+        if job.get("avatar"):
+            from app.video.avatar import add_avatar, mouth_cues
+
+            # Talking teacher, lip-synced to this scene. Never worth losing a video.
+            try:
+                clip = add_avatar(clip, mouth_cues(job["audio_path"], job.get("narration", "")),
+                                  size, job["accent"])
+            except Exception as e:
+                logger.warning("Teacher avatar skipped: %s", e)
         from moviepy.editor import CompositeAudioClip
 
         audio = AudioFileClip(job["audio_path"])
@@ -88,8 +125,17 @@ def encode_segment(job: dict) -> str:
 
 
 def encode_segments_parallel(jobs: list, max_workers: int) -> list:
-    with ProcessPoolExecutor(max_workers=max_workers) as pool:
-        return list(pool.map(encode_segment, jobs))
+    # OpenBLAS reserves memory per thread in every process; frames need only one.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    try:
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            return list(pool.map(encode_segment, jobs))
+    except (BrokenProcessPool, MemoryError):
+        if max_workers <= 2:
+            raise
+        logger.warning("Encoding ran out of memory with %s processes; retrying with 2", max_workers)
+        with ProcessPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(encode_segment, jobs))
 
 
 def concat_without_reencode(paths: list, output_path: str) -> None:

@@ -32,3 +32,4 @@ gTTS>=2.5.0               # engine comparison baseline (multi_voice_test.py)
 # TTS>=0.22.0             # optional: offline Coqui engine for the comparison
 openai>=1.40,<3              # one OpenAI-compatible client for Gemini, Groq and OpenRouter (llm_router)
 pytest>=8                    # tests/
+httpx>=0.27               # icons for doodle scenes

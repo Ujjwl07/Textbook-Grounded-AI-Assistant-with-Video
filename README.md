@@ -81,6 +81,15 @@ venv\Scripts\activate         # Windows
 pip install -r backend/requirements.txt
 ```
 
+Animated diagrams and doodle scenes need Manim, in its own environment (without it
+videos still work, with static slides):
+
+```bash
+python -m venv manimenv
+manimenv/bin/pip install manim==0.19.0          # Mac/Linux
+manimenv\Scripts\pip install manim==0.19.0      # Windows
+```
+
 ### 3. Configure environment variables
 
 ```bash

@@ -56,3 +56,4 @@ backend/data/textbooks/*
 # extracted data is pushed to the shared MongoDB by ingest_pyqs.py instead)
 PYQ_Dataset/
 backend/data/pyqs/
+manimenv/

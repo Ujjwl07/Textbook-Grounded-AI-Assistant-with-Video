@@ -243,6 +243,16 @@ def expand_powers(text: str) -> str:
     text = re.sub(r"\^\s*\{?\s*3\s*\}?", " cubed ", text)
     text = re.sub(r"\^\s*\{?\s*-\s*(\d+)\s*\}?", r" to the power minus \1 ", text)
     text = re.sub(r"\^\s*\{?\s*(\d+)\s*\}?", r" to the power \1 ", text)
+    # A run of superscript digits is one number: 10⁻¹¹ is "minus 11", not "one one".
+    plain = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+
+    def power(match):
+        sign, digits = match[1], match[2].translate(plain)
+        if not sign and digits in ("2", "3"):
+            return " squared " if digits == "2" else " cubed "
+        return f" to the power {'minus ' if sign else ''}{digits} "
+
+    text = re.sub("(⁻?)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)", power, text)
     for symbol, spoken in SUPERSCRIPTS.items():
         text = text.replace(symbol, spoken)
     for symbol, spoken in FRACTIONS.items():
