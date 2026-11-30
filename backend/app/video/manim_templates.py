@@ -150,54 +150,6 @@ class Comparison(Timed):
         self.finish()
 
 
-class Alert(Timed):
-    """A warning sign is drawn, pulses, and the caption is written under it."""
-
-    def construct(self):
-        tri = Triangle(color=HILITE, stroke_width=8).scale(1.1).shift(UP * 0.35)
-        bang = T("!", 64, HILITE, "BOLD").move_to(tri.get_center() + DOWN * 0.12)
-        cap = T(SPEC["data"].get("caption", "Common trap"), 20, TEXT, "BOLD")
-        if cap.width > W - 0.4:
-            cap.scale_to_fit_width(W - 0.4)
-        cap.to_edge(DOWN, buff=0.35)
-        self.at(0.3, Create(tri), run_time=0.9)
-        self.at(self.clock, FadeIn(bang, scale=2.0), run_time=0.4)
-        self.at(self.clock + 0.2, Write(cap), run_time=0.8)
-        t = self.clock + 1.0
-        while t + 1.0 < SPEC["duration"] - 0.5:
-            self.at(t, Indicate(VGroup(tri, bang), color=TEXT, scale_factor=1.12), run_time=0.8)
-            t = self.clock + 2.2
-        self.finish()
-
-
-class TopicCard(Timed):
-    """Topic name written in, underline drawn, a body orbiting the card."""
-
-    def construct(self):
-        data = SPEC["data"]
-        kicker = T(data.get("kicker", "NEET TOPIC"), 15, HILITE, "BOLD").shift(UP * 0.75)
-        name = T(data.get("chapter", ""), 40, TEXT, "BOLD")
-        if name.width > W - 0.8:
-            name.scale_to_fit_width(W - 0.8)
-        line = Line(LEFT * (W / 2 - 0.5), RIGHT * (W / 2 - 0.5), color=HILITE, stroke_width=4).shift(DOWN * 0.45)
-        scope = T(data.get("scope", ""), 16).shift(DOWN * 0.8)
-        orbit_r = (W / 2 - 0.25, 1.7)
-        planet = Circle(radius=0.07, color=TEXT, fill_opacity=1)
-        angle = ValueTracker(0.0)
-        import numpy as np
-
-        planet.add_updater(lambda m: m.move_to(np.array(
-            [orbit_r[0] * np.cos(angle.get_value()), orbit_r[1] * np.sin(angle.get_value()), 0])))
-        self.at(0.2, FadeIn(kicker, shift=DOWN * 0.2), run_time=0.5)
-        self.at(self.clock, Write(name), run_time=0.9)
-        self.at(self.clock, Create(line), FadeIn(scope), run_time=0.6)
-        self.add(planet)
-        rest = max(0.5, SPEC["duration"] - self.clock - 0.05)
-        self.play(angle.animate.set_value(rest * 1.2), run_time=rest, rate_func=rate_functions.linear)
-        self.clock += rest
-        self.finish()
-
-
 class Board(Timed):
     """Worked example on a board: formula, substitution, boxed answer."""
 
@@ -288,6 +240,17 @@ class Graph(Timed):
         hub = degree.index(max(degree)) if n > 3 and max(degree) >= 0.7 * len(edges) and max(degree) > 2 else None
         ring = [i for i in range(n) if i != hub]
         pos = {hub: ORIGIN} if hub is not None else {}
+        if hub is None and 4 <= n <= 6:
+            # The ring order with the fewest crossing arrows.
+            from itertools import permutations
+
+            def crossings(order):
+                at = {node: k for k, node in enumerate(order)}
+                ch = [tuple(sorted((at[e["from"]], at[e["to"]]))) for e in edges]
+                return sum(p[0] < q[0] < p[1] < q[1] or q[0] < p[0] < q[1] < p[1]
+                           for x, p in enumerate(ch) for q in ch[x + 1:])
+
+            ring = min(((0, *rest) for rest in permutations(range(1, n))), key=crossings)
         for k, i in enumerate(ring):
             a = np.pi / 2 - 2 * np.pi * k / len(ring) + (np.pi / 4 if len(ring) == 4 else 0)
             pos[i] = np.array([(W / 2 - 0.72) * np.cos(a), 1.6 * np.sin(a), 0])
@@ -307,6 +270,48 @@ class Graph(Timed):
             t = min((b.width / 2 + 0.06) / (abs(v[0]) + 1e-6), (b.height / 2 + 0.06) / (abs(v[1]) + 1e-6))
             return c + v * t
 
+        ends = []
+        for e in edges:
+            p, q = rim(e["from"], nodes[e["to"]].get_center()), rim(e["to"], nodes[e["from"]].get_center())
+            if any(x["from"] == e["to"] and x["to"] == e["from"] for x in edges):
+                side = np.array([-(q - p)[1], (q - p)[0], 0])
+                side = side / (np.linalg.norm(side) or 1) * 0.1
+                p, q = p + side, q + side
+            ends.append((p, q))
+        placed = []
+
+        def spot(p, q, lab, own):
+            """Beside the arrow, clear of every arrow, node and earlier label."""
+            d = (q - p) / (np.linalg.norm(q - p) or 1)
+            norm = np.array([-d[1], d[0], 0])
+            reach = abs(norm[0]) * lab.width / 2 + abs(norm[1]) * lab.height / 2 + 0.16
+            best, cost = None, None
+            for extra in (0, 0.12):
+                for part in (0.5, 0.4, 0.6, 0.3, 0.7):
+                    for sgn in (1, -1):
+                        c = p + (q - p) * part + norm * sgn * (reach + extra)
+                        w, h = lab.width / 2 + 0.03, lab.height / 2 + 0.03
+                        bad = 0
+                        for a, b in ends:
+                            for t in np.linspace(0, 1, 31):
+                                z = a + (b - a) * t
+                                bad += abs(z[0] - c[0]) < w and abs(z[1] - c[1]) < h
+                        for m in [*nodes, *placed]:
+                            bad += 9 * (abs(m.get_center()[0] - c[0]) < w + m.width / 2
+                                        and abs(m.get_center()[1] - c[1]) < h + m.height / 2)
+                        bad += 99 * (abs(c[0]) + w > W / 2 or abs(c[1]) + h > 2.0)
+                        if cost is None or bad < cost:
+                            best, cost = c, bad
+                        if not bad:
+                            break
+                    if not cost:
+                        break
+                if not cost:
+                    break
+            ghost = RoundedRectangle(width=lab.width, height=lab.height, corner_radius=0.01).move_to(best)
+            placed.append(ghost)
+            return best
+
         shown, caption = set(), None
         crowded = hub is None and n >= 5
         rt = min(0.5, SPEC["duration"] / (len(edges) * 4))
@@ -319,24 +324,13 @@ class Graph(Timed):
                 shown.update(new)
             else:
                 when = max(when, self.clock)
-            p, q = rim(a, nodes[b].get_center()), rim(b, nodes[a].get_center())
-            two_way = any(x["from"] == b and x["to"] == a for x in edges)
-            if two_way:
-                side = np.array([-(q - p)[1], (q - p)[0], 0])
-                side = side / (np.linalg.norm(side) or 1) * 0.1
-                p, q = p + side, q + side
-            arrow = Arrow(p, q, buff=0, color=HILITE, stroke_width=4, max_tip_length_to_length_ratio=0.3)
+            p, q = ends[k]
+            arrow = Arrow(p, q, buff=0, color=HILITE, stroke_width=4, tip_length=0.2, max_tip_length_to_length_ratio=0.3)
             anims = [GrowArrow(arrow)]
             if e.get("label"):
                 lab = T(e["label"], 13, HILITE)
                 lab.scale(min(1, 1.1 / lab.width))
-                back = RoundedRectangle(corner_radius=0.04, width=lab.width + 0.1, height=lab.height + 0.08,
-                                        stroke_width=0, fill_color=THEME.get("bg", "#000000"), fill_opacity=0.9)
-                mid = p + (q - p) * (0.3 if two_way else 0.5)
-                if hub is None and not two_way:
-                    # Beside the arrow, in the empty middle of the ring.
-                    mid = mid * 0.62 if n > 2 else mid + UP * 0.22
-                tag = VGroup(back, lab).move_to(mid)
+                tag = lab.move_to(spot(p, q, lab, k))
                 if crowded:
                     # No room beside every arrow: one caption in the middle,
                     # naming the arrow being drawn.

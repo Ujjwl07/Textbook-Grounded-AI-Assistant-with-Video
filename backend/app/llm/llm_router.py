@@ -110,7 +110,13 @@ PROVIDERS: Dict[str, dict] = {
 
 # Ordered fallback chain per task: (provider, model size).
 ROUTES: Dict[str, List[Tuple[str, str]]] = {
-    "video_script": [("gemini", "large"), ("groq", "large"), ("openrouter", "large")],
+    # Groq first: it answers in seconds. Gemini took 30-70 s per script, which alone
+    # breaks the 90-second target for a video.
+    "video_script": [("groq", "large"), ("gemini", "large"), ("openrouter", "large")],
+    # The large model checks best but shares its tokens-per-minute budget with the
+    # script, so it may queue; the fast check has its own budget and never does.
+    "video_check": [("groq", "large")],
+    "video_check_fast": [("groq", "small"), ("openrouter", "large")],
     "quiz_generate": [("groq", "large"), ("gemini", "large"), ("openrouter", "large")],
     "mistake_analysis": [("groq", "small"), ("openrouter", "small"), ("gemini", "small")],
     "doubt_answer": [("gemini", "large"), ("openrouter", "large"), ("groq", "large")],
@@ -131,6 +137,8 @@ LIMITS: Dict[str, dict] = {
 }
 # Longest a call will queue before giving up (background work can wait longer).
 MAX_WAIT: Dict[str, float] = {
+    "video_check": 25.0,       # then video_check_fast
+    "video_check_fast": 8.0,   # optional: skipped rather than waited for
     "video_script": 180.0,     # runs inside a background video job
     "quiz_generate": 180.0,    # a student watches a spinner; Groq's free tier fits ~3 quizzes/min
     "mistake_analysis": 120.0, # background task after an answer
@@ -139,7 +147,7 @@ MAX_WAIT: Dict[str, float] = {
 }
 # Rough answer size per task, for the tokens-per-minute estimate.
 EXPECTED_OUTPUT_TOKENS: Dict[str, int] = {
-    "video_script": 2000, "quiz_generate": 1300, "mistake_analysis": 250, "doubt_answer": 700,
+    "video_script": 2000, "video_check": 1100, "video_check_fast": 1100, "quiz_generate": 1300, "mistake_analysis": 250, "doubt_answer": 700,
     "flashcards": 900,
 }
 QUEUE_POLL_SECONDS = 0.5
@@ -147,7 +155,7 @@ LLM_THREADS = 32  # worker threads for acall_llm, separate from asyncio's defaul
 
 # Seconds per request. The video script is long and Gemini thinks first, so it
 # gets more room; everything else uses the ~30 s default.
-TIMEOUTS: Dict[str, float] = {"video_script": 90.0}
+TIMEOUTS: Dict[str, float] = {"video_script": 45.0, "video_check": 15.0, "video_check_fast": 15.0}
 DEFAULT_TIMEOUT = 30.0
 MAX_TOKENS_CAP = 8192
 RETRY_BACKOFF_SECONDS = 1.5          # the one retry after a timeout / 5xx

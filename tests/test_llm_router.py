@@ -77,11 +77,12 @@ def use(monkeypatch, script):
 
 def test_each_task_starts_with_its_first_provider(env):
     monkeypatch, _, keys = env
-    fake = use(monkeypatch, {"gemini": ["script"], "groq": ["quiz", "label"]})
+    fake = use(monkeypatch, {"gemini": ["doubt"], "groq": ["script", "quiz", "label"]})
     assert call_llm("video_script", "p1") == "script"
     assert call_llm("quiz_generate", "p2") == "quiz"
     assert call_llm("mistake_analysis", "p3") == "label"
-    assert fake.called() == ["gemini", "groq", "groq"]
+    assert call_llm("doubt_answer", "p4") == "doubt"
+    assert fake.called() == ["groq", "groq", "groq", "gemini"]
     # The small model is used for the tiny mistake call.
     assert fake.calls[2][1] == router.PROVIDERS["groq"]["models"]["small"]
 
@@ -158,21 +159,21 @@ def test_400_401_403_raise_without_falling_back(env, cls, status):
 def test_timeout_gets_one_retry_on_the_same_provider(env):
     monkeypatch, _, keys = env
     request = httpx.Request("POST", "https://example.test")
-    fake = use(monkeypatch, {"gemini": [openai.APITimeoutError(request=request), "second try worked"]})
+    fake = use(monkeypatch, {"groq": [openai.APITimeoutError(request=request), "second try worked"]})
     assert call_llm("video_script", "p") == "second try worked"
-    assert fake.called() == ["gemini", "gemini"]
+    assert fake.called() == ["groq", "groq"]
 
 
 def test_repeated_5xx_moves_on_after_one_retry(env):
     monkeypatch, _, keys = env
     fake = use(monkeypatch, {
-        "gemini": [http_error(openai.InternalServerError, 503, "overloaded"),
+        "groq": [http_error(openai.InternalServerError, 503, "overloaded"),
                    http_error(openai.InternalServerError, 503, "overloaded")],
-        "groq": ["from groq"],
+        "gemini": ["from gemini"],
     })
-    assert call_llm("video_script", "p") == "from groq"
-    assert fake.called() == ["gemini", "gemini", "groq"]
-    assert router.cooldown_remaining("gemini") == 0  # 5xx is not a quota problem
+    assert call_llm("video_script", "p") == "from gemini"
+    assert fake.called() == ["groq", "groq", "gemini"]
+    assert router.cooldown_remaining("groq") == 0  # 5xx is not a quota problem
 
 
 # --- JSON mode -----------------------------------------------------------------

@@ -31,6 +31,37 @@ SYNTHESIS_ATTEMPTS = 4
 RETRY_BASE_DELAY_SECONDS = 1.0
 
 
+_TRAILING = set(",.!?;:'\")]}…—-")
+_LEADING = set("\"'([{¿¡")
+_SEARCH_WINDOW = 40
+
+
+def restore_punctuation(word_boundaries: list, spoken_text: str) -> list:
+    """Put the script's punctuation back on the subtitle words.
+
+    Edge-TTS WordBoundary events carry only the spoken word ("students"), never
+    the comma or full stop after it, so burned-in subtitles lost all
+    punctuation. Each word is located in the exact text that was spoken and
+    takes the punctuation touching it there ("students!"). Words that cannot be
+    found nearby are left unchanged, so timing is never affected.
+    """
+    out, cursor = [], 0
+    for wb in word_boundaries:
+        word = str(wb.get("word", ""))
+        pos = spoken_text.find(word, cursor, cursor + len(word) + _SEARCH_WINDOW) if word else -1
+        if pos < 0:
+            out.append(wb)
+            continue
+        start, end = pos, pos + len(word)
+        while start > cursor and spoken_text[start - 1] in _LEADING:
+            start -= 1
+        while end < len(spoken_text) and spoken_text[end] in _TRAILING:
+            end += 1
+        out.append({**wb, "word": spoken_text[start:end]})
+        cursor = end
+    return out
+
+
 class TTSGenerator:
     def __init__(self, postprocess: bool = None):
         self.settings = get_settings()
@@ -106,6 +137,12 @@ class TTSGenerator:
                     attempt, SYNTHESIS_ATTEMPTS, delay,
                 )
                 await asyncio.sleep(delay)
+
+        # Punctuation for the subtitles comes from the same normalised words but
+        # without the emphasis commas, which exist only to make the voice pause
+        # ("the high-pressure, NEET exam" must not appear on screen).
+        display_text = preprocess(text, subject_key, emphasis_words=None)
+        word_boundaries = restore_punctuation(word_boundaries, display_text)
 
         audio_metrics = {"applied": False, "leading_trim_seconds": 0.0}
         if self.postprocess:

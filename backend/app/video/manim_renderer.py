@@ -22,10 +22,10 @@ logger = logging.getLogger(__name__)
 
 TEMPLATE_FILE = str(Path(__file__).with_name("manim_templates.py"))
 DOODLE_FILE = str(Path(__file__).with_name("doodle_templates.py"))
+PANEL_FPS = 12
 SCENE_CLASS = {
     "doodle": "Doodle",
-    "process": "ProcessFlow", "comparison": "Comparison", "alert": "Alert",
-    "topic_card": "TopicCard", "checklist": "Checklist", "board": "Board",
+    "process": "ProcessFlow", "comparison": "Comparison", "checklist": "Checklist", "board": "Board",
     "graph": "Graph", "plot": "Plot", "orbit": "Orbit",
 }
 
@@ -127,10 +127,6 @@ def pick_template(scene: dict):
             part = d.get(side) if isinstance(d.get(side), dict) else {}
             out[side] = {"title": str(part.get("title") or "").strip()[:30], "points": _terms(part.get("points"), 5)}
         return (kind, out) if all(x["title"] and x["points"] for x in out.values()) else None
-    if kind == "alert" and d.get("caption"):
-        return kind, {"caption": str(d["caption"])[:70]}
-    if kind == "topic_card" and d.get("chapter"):
-        return kind, {x: str(d.get(x) or "")[:60] for x in ("kicker", "chapter", "scope")}
     return None
 
 
@@ -218,7 +214,7 @@ def render_panel(spec: dict, cache_dir: str):
     env = dict(os.environ, MANIM_SPEC=str(spec_path), PYTHONIOENCODING="utf-8")
     try:
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=240)
+                              errors="replace", timeout=60)
     except Exception:
         logger.warning("Manim render could not start", exc_info=True)
         return None

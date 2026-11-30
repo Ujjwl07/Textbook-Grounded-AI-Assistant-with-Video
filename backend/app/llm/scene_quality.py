@@ -1,11 +1,11 @@
 """Checks run on a finished scene plan before it is narrated and drawn.
 
-``review_scenes`` asks the model to correct factual slips and cut-off sentences
-against the textbook passages. ``ensure_diagram`` makes sure the lesson has one
-diagram of its own topic. Neither may lose a video: on any failure the plan is
-kept as it was.
+One model call corrects slips against the textbook passages, checks the diagram
+and plans the doodles; everything else here is plain code. It may never lose a
+video: on any failure the plan is kept as it was.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -16,18 +16,7 @@ from app.video.manim_renderer import pick_template
 
 logger = logging.getLogger(__name__)
 
-DIAGRAM_FORMATS = """
-  {"type": "orbit", "title": "What is drawn", "center": "Term", "rings": [{"label": "Term", "count": 2}]}
-    ONLY for things that physically circle a centre (electrons in the shells of one named
-    atom, planets, moons, satellites); never for categories or lists. 1-4 rings, inner first;
-    count is the real number of bodies on that ring. "title" names the exact example
-    drawn and the key facts of it, e.g. which element.
-  {"type": "graph", "nodes": ["Term", "Term"], "edges": [{"from": "Term", "to": "Term", "label": "verb"}]}
-    parts, causes, inputs and outputs, or a cycle. 2-6 nodes, at most 8 edges;
-    "from" and "to" repeat a node exactly.
-  {"type": "plot", "title": "What is drawn", "x_label": "Quantity (unit)", "y_label": "Quantity (unit)", "points": [[0, 0], [1, 2], [2, 4]]}
-    how one quantity varies with another; 8-30 points computed from a relation in the context.
-"""
+CHECK_SECONDS = 50
 
 
 def _json(raw):
@@ -62,40 +51,71 @@ def _valid_fix(scene, field, value):
     return False
 
 
-async def review_scenes(scenes, topic, context):
-    if not is_task_configured("video_script"):
-        return
-    shown = [{"scene": i, **{k: s.get(k) for k in ("part", "slide_title", "slide_bullets", "narration_text",
-                                                  "visual_type", "visual_data", "animation_data")}} for i, s in enumerate(scenes)]
-    prompt = f"""Check this lesson script on "{topic}" against the textbook passages.
-Find ONLY: factual errors, claims that contradict the passages or each other, a
-mnemonic that does not match its terms, sentences that stop part-way, and a
-narration that promises something it never gives. Read every sentence literally,
-as a student would: check which thing is located where, each number, each sign or
-charge, and that the wording cannot be read as a false statement.
+async def check_and_plan(scenes, topic, context):
+    """One model call: correct the script, check its diagram, plan the doodles."""
+    from app.video import doodle
 
-Return {{"fixes": [{{"scene": 0, "field": "narration_text", "value": "full corrected value"}}]}}.
-"field" is one of narration_text, slide_title, slide_bullets, visual_data. Keep the
-same shape, style and length. Fix every field a mistake appears in. Return
-{{"fixes": []}} when nothing is wrong.
+    picks = doodle.candidates(scenes)[:doodle.how_many(scenes)] if doodle.enabled() else []
+    shown = [{"scene": i, **{k: s.get(k) for k in ("part", "slide_title", "slide_bullets", "narration_text",
+                                                  "visual_type", "visual_data", "animation_data") if s.get(k)}}
+             for i, s in enumerate(scenes)]
+    prompt = f"""Check this lesson script on "{topic}" against the textbook passages.
+
+1. "fixes": ONLY factual errors, wrong arithmetic (recompute every number from its own formula),
+   contradictions with the passages, broken mnemonics, sentences that stop part-way. Read each
+   sentence literally: which thing is where, each number, sign and charge. "field" is one of
+   narration_text, slide_title, slide_bullets, visual_data; give the full corrected value, same
+   shape, style and length. Fix every field a mistake is in. [] when nothing is wrong.
+2. "diagrams": for every scene with "animation_data": true if it is literally true and shows the
+   topic's own idea with nothing essential missing (an arrow A to B says A goes into, becomes or
+   causes B); otherwise a corrected {{"type": "graph", "nodes": [2-6 short terms], "edges": [{{"from": "",
+   "to": "", "label": "verb"}}]}} from the passages, or false.
+3. "doodles": one whiteboard drawing for each of scenes {picks}, picturing exactly what that
+   narration says, in the order it says it. Every arrow needs a verb label that reads as a true
+   sentence: "<from> <verb> <to>". Things merely listed together are a "list". Format of each plan:
+{doodle.FORMAT}
+   "cue" is copied from that scene's narration. Use only things the narration names. Every arrow
+   must be stated by the narration itself. Formulas must follow the passages' own sign convention.
+
+Return {{"fixes": [{{"scene": 0, "field": "narration_text", "value": "..."}}],
+ "diagrams": {{"1": true}}, "doodles": [{{"scene": 0, "plan": {{}}}}]}}
 
 PASSAGES:
-{context[:9000]}
+{context[:2000]}
 
 SCRIPT:
 {json.dumps(shown, ensure_ascii=False)}
 """
+    system = "You are a careful NEET subject editor. Output only JSON."
     try:
-        raw, _ = await acall_llm("video_script", prompt, json_mode=True,
-                                 system="You are a careful NEET subject editor. Output only JSON.")
-        fixes = _json(raw).get("fixes") or []
-        for fix in fixes:
-            i, field, value = fix.get("scene"), fix.get("field"), fix.get("value")
-            if isinstance(i, int) and 0 <= i < len(scenes) and _valid_fix(scenes[i], field, value):
-                logger.info("Script check corrected %s of scene %s", field, i + 1)
-                scenes[i][field] = value
+        raw, provider = await acall_llm("video_check", prompt, json_mode=True, max_tokens=3000, system=system)
     except Exception as exc:
-        logger.warning("Script check skipped: %s", exc)
+        logger.info("Large-model check unavailable (%s); using the fast one", str(exc)[:80])
+        raw, provider = await acall_llm("video_check_fast", prompt, json_mode=True, max_tokens=3000, system=system)
+    result = _json(raw)
+    for fix in result.get("fixes") or []:
+        if not isinstance(fix, dict):
+            continue
+        i, field, value = fix.get("scene"), fix.get("field"), fix.get("value")
+        if isinstance(i, int) and 0 <= i < len(scenes) and _valid_fix(scenes[i], field, value):
+            logger.info("Script check corrected %s of scene %s", field, i + 1)
+            scenes[i][field] = value
+    verdicts = result.get("diagrams") if isinstance(result.get("diagrams"), dict) else {}
+    for i, scene in enumerate(scenes):
+        verdict = verdicts.get(str(i))
+        if not scene.get("animation_data") or verdict is True or verdict is None:
+            continue
+        good = isinstance(verdict, dict) and pick_template({"animation_data": verdict})
+        scene["animation_data"] = verdict if good else None
+        scene["diagram_rejected"] = not good
+        logger.info("Script check %s the diagram of scene %s", "corrected" if good else "dropped", i + 1)
+    for d in result.get("doodles") or []:
+        if isinstance(d, dict) and d.get("scene") in picks:
+            plan = doodle.grounded_plan(d.get("plan"), scenes[d["scene"]].get("narration_text", ""))
+            if plan:
+                scenes[d["scene"]]["doodle"] = plan
+    logger.info("Script checked by %s; doodles on scenes %s", provider,
+                [i + 1 for i, s in enumerate(scenes) if s.get("doodle")])
 
 
 def has_diagram(scene):
@@ -132,69 +152,11 @@ def _from_script(scenes, topic):
             "edges": [{"from": hub, "to": t} for t in titles]} if titles else None
 
 
-async def verify_diagrams(scenes, topic, context):
-    """Second opinion on every AI-designed diagram; a wrong one is replaced or dropped."""
-    for scene in scenes:
-        picked = pick_template({"animation_data": scene.get("animation_data")})
-        if not picked:
-            continue
-        data = scene["animation_data"]
-        prompt = f"""A lesson on "{topic}" will draw this diagram:
-{json.dumps(data, ensure_ascii=False)}
-
-Meaning: "orbit" draws "center" as one body and, on EACH ring, exactly "count"
-bodies travelling round it; so each ring says "these many of this really circle
-the centre". "graph" draws an arrow from -> to with its label. "plot" draws the points.
-
-Read it literally. Is anything false (something shown circling that does not
-circle, a wrong count, an arrow the wrong way, a wrong relation), or does the
-title not say which specific example is drawn (for an atom: which element, with
-its real electron shells)? Return {{"ok": true}} if it is right and specific.
-Otherwise return {{"ok": false, "diagram": <corrected diagram>}} in one of:
-{DIAGRAM_FORMATS}
-
-PASSAGES:
-{context[:5000]}
-"""
-        try:
-            raw, _ = await acall_llm("video_script", prompt, json_mode=True,
-                                     system="You check NCERT diagrams for scientific errors. Output only JSON.")
-            result = _json(raw)
-        except Exception as exc:
-            logger.warning("Diagram check skipped: %s", exc)
-            continue
-        if result.get("ok") is False:
-            fixed = result.get("diagram")
-            good = isinstance(fixed, dict) and pick_template({"animation_data": fixed})
-            scene["animation_data"] = fixed if good else None
-            logger.info("Diagram check %s a wrong diagram", "corrected" if good else "dropped")
-
-
-async def ensure_diagram(scenes, topic, context):
-    if not scenes or any(has_diagram(s) for s in scenes):
+def ensure_diagram(scenes, topic):
+    """Every lesson has one diagram: if the model gave none, the script's own terms."""
+    if not scenes or any(has_diagram(s) or s.get("diagram_rejected") for s in scenes):
         return
     target = next((s for s in scenes if s.get("part") == "CONCEPT"), scenes[min(1, len(scenes) - 1)])
-    if is_task_configured("video_script"):
-        prompt = f"""Design ONE diagram for a lesson on "{topic}". It must show the topic's own
-structure or mechanism, using only facts in the passages, and suit this narration:
-{target.get('narration_text', '')}
-
-Return one JSON object in exactly one of these formats:
-{DIAGRAM_FORMATS}
-Labels are 1-3 words.
-
-PASSAGES:
-{context[:7000]}
-"""
-        try:
-            raw, provider = await acall_llm("video_script", prompt, json_mode=True,
-                                            system="You design accurate NCERT diagrams. Output only JSON.")
-            target["animation_data"] = _json(raw)
-            if has_diagram(target):
-                logger.info("Diagram for %r designed by %s", topic, provider)
-                return
-        except Exception as exc:
-            logger.warning("Diagram design failed: %s", exc)
     target["animation_data"] = _from_script(scenes, topic)
     logger.info("Diagram for %r built from the script's own terms", topic)
 
@@ -222,9 +184,17 @@ def _readable(text):
     return " ".join(text.split())
 
 
+def _mathtext(latex):
+    """LaTeX commands matplotlib's typesetter does not know."""
+    latex = re.sub(r"\\x(right|left)arrow(\[[^\]]*\])?\{[^}]*\}", lambda m: "\\" + m[1] + "arrow ", latex)
+    return latex.replace("\\ce", "").replace("\\text{", "\\mathrm{").replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
+
+
 def readable(scenes):
     """Slide text without symbols the slide font cannot draw, and real powers."""
     for scene in scenes:
+        if scene.get("formula_latex"):
+            scene["formula_latex"] = _mathtext(str(scene["formula_latex"]))
         scene["slide_title"] = _readable(scene.get("slide_title", ""))
         scene["slide_bullets"] = [_readable(b) for b in scene.get("slide_bullets") or []]
         scene["narration_text"] = re.sub(r"\^\{?([+-]?\d+)\}?", lambda m: m[1].translate(_SUP),
@@ -235,13 +205,18 @@ async def improve_scenes(scenes, topic, context, written_by_ai=True):
     context = context or ""
     if written_by_ai:
         drop_unsourced_definitions(scenes, context)
-        await review_scenes(scenes, topic, context)
-    if written_by_ai and is_task_configured("video_script"):
-        await verify_diagrams(scenes, topic, context)
-    await ensure_diagram(scenes, topic, context)
-    speakable(scenes)
-    readable(scenes)
-    from app.video.doodle import add_doodles
+        ensure_diagram(scenes, topic)
+        if is_task_configured("video_check"):
+            try:
+                await asyncio.wait_for(check_and_plan(scenes, topic, context), CHECK_SECONDS)
+            except Exception as exc:
+                logger.warning("Script check skipped: %s", exc or type(exc).__name__)
+    from app.video.doodle import ensure_one
 
-    await add_doodles(scenes, topic, context)
+    for step in (lambda: ensure_diagram(scenes, topic), lambda: ensure_one(scenes),
+                 lambda: speakable(scenes), lambda: readable(scenes)):
+        try:
+            step()
+        except Exception:
+            logger.exception("A scene finishing step failed; continuing")
     return scenes

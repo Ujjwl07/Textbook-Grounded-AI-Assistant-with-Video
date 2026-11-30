@@ -429,7 +429,7 @@ class VideoAssembler:
                                  report=lambda *a: None, timeline=None, voice_texts=None,
                                  caption_texts=None, voice_language="en-IN",
                                  caption_language="en-IN", pace=1.0) -> str:
-        """Render slides + audio here, then encode every segment in its own process
+        """Render slides + audio here, then encode the segments side by side
         and join them with FFmpeg's concat demuxer (no re-encode)."""
         from app.video.segment_encoder import concat_without_reencode, encode_segments_parallel
 
@@ -504,14 +504,13 @@ class VideoAssembler:
                         jobs[-1].update({"avatar": True, "narration": voice_texts[i],
                                          "accent": list(self.slide_renderer.resolve_theme(scene)["accent"][:3])})
                     spec = doodle.build_spec(scene, audio_results[i].get("caption_words", []), duration, orientation,
-                                             self.settings.video_fps,
-                                             Path(self.settings.video_output_dir) / "icon_cache")
+                                             manim_renderer.PANEL_FPS)
                     if spec:
                         panels.append((jobs[-1], spec, scene, doodle.AREA[orientation][:2], i))
                         continue
                     vx0, vy0, vx1, vy1 = LAYOUTS.get(orientation, LANDSCAPE).visual
                     spec = manim_renderer.build_spec(scene, self.slide_renderer.resolve_theme(scene), duration,
-                                                     (vx1 - vx0, vy1 - vy0), self.settings.video_fps)
+                                                     (vx1 - vx0, vy1 - vy0), manim_renderer.PANEL_FPS)
                     if spec:
                         panels.append((jobs[-1], spec, scene, (vx0, vy0), i))
                 jobs.append({**common, "kind": "bookend", "slide_path": bookends["outro"],
@@ -520,6 +519,8 @@ class VideoAssembler:
 
             # Panels are drawn before encoding and at most 3 at a time: inside the
             # encoder processes they ran the machine out of memory.
+            panels.sort(key=lambda p: {"doodle": 0, "graph": 0, "plot": 0, "orbit": 0, "board": 1}.get(p[1]["template"], 2))
+            del panels[3:]
             if panels:
                 from concurrent.futures import ThreadPoolExecutor
 
@@ -535,12 +536,10 @@ class VideoAssembler:
                         path = str(temp_dir / f"slide_{i}_base.png")
                         self.slide_renderer.render_scene_slide({**scene, "visual_type": "none"}, path,
                                                                orientation=orientation)
-                        job.update({"base_path": path, "panel_frames": frames, "panel_origin": list(origin)})
-                        if _spec["template"] == "doodle":
-                            # Any zoom would crop the board and blur the lines.
-                            job["animation_type"] = "slide_left"
+                        job.update({"base_path": path, "panel_frames": frames, "panel_origin": list(origin),
+                                    "panel_fps": manim_renderer.PANEL_FPS})
 
-            logger.info("Encoding %s segments in %s processes (%s x264 threads each)",
+            logger.info("Encoding %s segments, %s at a time (%s x264 threads each)",
                         len(jobs), workers, threads)
             report("render", len(scenes), len(scenes), "Slides ready")
             report("encode", 0, 100, f"Encoding {len(jobs)} segments in parallel")

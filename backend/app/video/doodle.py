@@ -1,25 +1,23 @@
 """Doodle scenes: which scenes get one, what is drawn, and where it goes.
 
-The model describes a doodle by meaning (nodes, icons, links, spoken cue words);
-this module checks it, fetches the icons and computes every position, so the
-model never places anything. No topic is known here. A scene whose doodle is
-missing or invalid keeps its normal slide. Set VIDEO_DOODLE=0 to turn it off.
+The model describes a doodle by meaning (nodes, links, spoken cue words); this
+module checks it against the narration, picks the icons and computes every
+position, so the model never places or illustrates anything. No topic is known
+here. A scene whose doodle is missing or not grounded keeps its normal slide.
+Set VIDEO_DOODLE=0 to turn it off.
 
-Icons: Tabler Icons (MIT licence) through the keyless Iconify API, cached.
+Icons: Tabler Icons (MIT licence), in the icons folder.
 """
 
-import json
 import logging
 import os
 import re
 from pathlib import Path
 
-import httpx
-
 logger = logging.getLogger(__name__)
 
-ICON_API = "https://api.iconify.design"
-LAYOUTS = ("hub", "flow", "compare")
+ICON_DIR = Path(__file__).with_name("icons")
+LAYOUTS = ("hub", "flow", "compare", "list")
 # The area of the slide that becomes the whiteboard: captions, the teacher and
 # (in portrait) the badge and flow strip stay visible.
 AREA = {"landscape": (0, 0, 1280, 592), "portrait": (0, 190, 720, 1050)}
@@ -44,11 +42,11 @@ def candidates(scenes):
 
 
 def how_many(scenes):
-    return 1 if len(scenes) <= 3 else 2 if len(scenes) <= 5 else 3
+    return 1 if len(scenes) <= 3 else 2
 
 
 def _text(value, limit):
-    return " ".join(str(value or "").replace("$", "").split())[:limit].strip()
+    return " ".join(str(value or "").replace("$", "").replace("‑", "-").split())[:limit].strip()
 
 
 def _chem(text):
@@ -58,6 +56,12 @@ def _chem(text):
     return re.sub(r"(?<=[A-Za-z)\]])(\d+)(?![\w.]*\s*[=/])",
                   lambda m: "".join("₀₁₂₃₄₅₆₇₈₉"[int(d)] for d in m[1]), text) \
         if re.fullmatch(r"[A-Z][A-Za-z0-9()\[\]+\-→ ₀-₉]*", text) and re.search(r"[A-Z][a-z]?\d", text) else text
+
+
+def _verb(value):
+    """A short arrow label, or nothing rather than a cut-off one."""
+    text = _text(value, 40)
+    return _chem(text) if len(text) <= 16 else ""
 
 
 def clean_plan(raw):
@@ -72,8 +76,7 @@ def clean_plan(raw):
         if label.lower() in names or len(nodes) >= 6:
             continue
         names[label.lower()] = len(nodes)
-        nodes.append({"label": _chem(label), "icon": re.sub(r"[^a-z0-9-]", "", _text(n.get("icon"), 24).lower()),
-                      "cue": _text(n.get("cue"), 30),
+        nodes.append({"label": _chem(label), "cue": _text(n.get("cue"), 30),
                       "side": n.get("side") if n.get("side") in ("in", "out", "center", "left", "right") else ""})
     links = []
     for e in raw.get("links") if isinstance(raw.get("links"), list) else []:
@@ -81,8 +84,22 @@ def clean_plan(raw):
             continue
         a, b = (names.get(_text(e.get(k), 26).lower()) for k in ("from", "to"))
         if a is not None and b is not None and a != b and (a, b) not in [(x["from"], x["to"]) for x in links]:
-            links.append({"from": a, "to": b, "label": _chem(_text(e.get("label"), 16))})
+            links.append({"from": a, "to": b, "label": _verb(e.get("label"))})
     layout = raw["layout"]
+    # An arrow needs a verb. Without one the things are only listed together, and
+    # an arrow would claim a relation nobody stated.
+    links = [e for e in links if e["label"]]
+    if layout == "hub":
+        # Only arrows that run in -> centre -> out, as they are drawn.
+        rank = {"in": 0, "center": 1, "out": 2}
+        links = [e for e in links
+                 if rank.get(nodes[e["from"]]["side"], 9) + 1 == rank.get(nodes[e["to"]]["side"], -9)]
+        if len(links) != len(nodes) - 1:
+            layout = "list"
+    elif layout == "flow":
+        pairs = [(e["from"], e["to"]) for e in links]
+        if not all((i, i + 1) in pairs for i in range(len(nodes) - 1)):
+            layout = "list"
     if layout == "hub":
         centers = [n for n in nodes if n["side"] == "center"]
         ins = [n for n in nodes if n["side"] == "in"]
@@ -90,16 +107,15 @@ def clean_plan(raw):
         if len(centers) != 1 or not (ins or outs) or len(ins) > 3 or len(outs) > 3 or \
                 len(centers) + len(ins) + len(outs) != len(nodes):
             return None
-        c = nodes.index(centers[0])
-        links = [e for e in links if c in (e["from"], e["to"])]
-        if not links:
-            links = [{"from": i, "to": c, "label": ""} if n["side"] == "in" else {"from": c, "to": i, "label": ""}
-                     for i, n in enumerate(nodes) if i != c]
     elif layout == "flow":
         if not 2 <= len(nodes) <= 5:
             return None
         labels = {(e["from"], e["to"]): e["label"] for e in links}
         links = [{"from": i, "to": i + 1, "label": labels.get((i, i + 1), "")} for i in range(len(nodes) - 1)]
+    elif layout == "list":
+        if not 2 <= len(nodes) <= 6:
+            return None
+        links = []
     else:
         left = [n for n in nodes if n["side"] == "left"]
         right = [n for n in nodes if n["side"] == "right"]
@@ -109,112 +125,116 @@ def clean_plan(raw):
     return {"layout": layout, "nodes": nodes, "links": links[:6], "footer": _chem(_text(raw.get("footer"), 60))}
 
 
-FORMAT = """{"layout": "hub" | "flow" | "compare",
- "nodes": [{"label": "1-3 words", "icon": "leaf", "cue": "word from the narration", "side": "in|center|out|left|right"}],
- "links": [{"from": "label", "to": "label", "label": "optional short verb"}],
+FORMAT = """{"layout": "hub" | "flow" | "compare" | "list",
+ "nodes": [{"label": "1-3 words", "cue": "word from the narration", "side": "in|center|out|left|right"}],
+ "links": [{"from": "label", "to": "label", "label": "verb, max 16 letters"}],
  "footer": "optional key line or equation, max 60 characters"}
   hub: exactly one "center" node, 1-3 "in" nodes (what goes in / acts on it), 0-3 "out" nodes (what comes out).
   flow: 2-5 nodes in order; no side needed. For steps, stages or cause and effect.
   compare: 1-3 "left" and 1-3 "right" nodes; the first node on each side is its heading.
+  list: 2-6 things side by side with no arrows. For kinds, examples or parts.
   2-6 nodes in all."""
 
 
-async def add_doodles(scenes, topic, context):
-    """Attach a checked doodle plan to the few scenes that suit one."""
-    from app.llm.llm_router import acall_llm, is_task_configured, parse_json
+def from_slide(scene):
+    """A doodle of what the slide already shows, so it adds no new claim."""
+    data = scene.get("visual_data") if isinstance(scene.get("visual_data"), dict) else {}
+    kind = scene.get("visual_type")
+    if kind == "comparison":
+        nodes = []
+        for side in ("left", "right"):
+            part = data.get(side) if isinstance(data.get(side), dict) else {}
+            points = part.get("points") if isinstance(part.get("points"), list) else []
+            nodes += [{"label": x, "cue": x, "side": side} for x in [part.get("title"), *points[:2]]]
+        if any(len(str(n["label"] or "")) > 26 for n in nodes):
+            return None
+        return clean_plan({"layout": "compare", "nodes": nodes})
+    if kind == "process":
+        steps = data.get("steps") if isinstance(data.get("steps"), list) else []
+        if any(len(str(x)) > 26 for x in steps):
+            return None
+        return clean_plan({"layout": "list", "nodes": [{"label": x, "cue": x} for x in steps[:5]]})
+    return None
 
-    if not scenes or not enabled() or not is_task_configured("video_script"):
-        return scenes
-    picks = candidates(scenes)[:how_many(scenes)]
-    if not picks:
-        return scenes
-    shown = [{"scene": i, "part": scenes[i].get("part"), "title": scenes[i].get("slide_title"),
-              "bullets": scenes[i].get("slide_bullets"), "narration": scenes[i].get("narration_text")} for i in picks]
-    try:
-        raw, provider = await acall_llm("video_script", f"""Plan one whiteboard doodle for EACH scene below of a lesson on "{topic}".
-It is drawn while the narration is spoken and must picture exactly what that narration says.
 
-Each doodle:
-{FORMAT}
+def ensure_one(scenes):
+    if not enabled() or any(s.get("doodle") for s in scenes):
+        return
+    for i in candidates(scenes):
+        plan = from_slide(scenes[i])
+        if plan:
+            scenes[i]["doodle"] = plan
+            return
 
-Rules:
-- Use only facts in the narration or the passages. Put nodes in the order they are spoken.
-- "cue" is one word copied from that scene's narration, said when the node should appear.
-- "icon" is a plain common object name in English from a line-icon set (sun, leaf, droplet, flame,
-  bulb, battery, magnet, atom, flask, heart, lungs, cell, dna, planet, rocket, apple, hammer, bolt,
-  cloud, car, ...) that clearly means the label. Leave it "" when no object fits; never force one.
-- Choose the layout that is literally true: an arrow means "goes into", "becomes" or "causes".
-- Two different scenes should not draw the same thing.
 
-Return {{"doodles": [{{"scene": 0, "plan": {{...}}}}]}}.
+def _words(text):
+    return re.findall(r"[a-z0-9₀-₉]+", str(text).lower())
 
-PASSAGES:
-{context[:3500]}
 
-SCENES:
-{json.dumps(shown, ensure_ascii=False)}
-""", json_mode=True, system="You plan accurate, simple science whiteboard drawings. Output only JSON.")
-        plans = {}
-        for d in parse_json(raw).get("doodles") or []:
-            plan = clean_plan(d.get("plan")) if isinstance(d, dict) else None
-            if plan and d.get("scene") in picks:
-                plans[d["scene"]] = plan
-        if not plans:
-            return scenes
+def _said(term, narration_words):
+    """Is a content word of ``term`` in the narration (singular/plural alike)?"""
+    stems = {w[:5] if len(w) > 4 else w.rstrip("s") for w in narration_words}
+    return any((w[:5] if len(w) > 4 else w.rstrip("s")) in stems for w in _words(term) if len(w) > 2 or w.isupper()) \
+        or any(w in narration_words for w in _words(term))
 
-        raw, _ = await acall_llm("video_script", f"""Check these whiteboard drawings for a lesson on "{topic}". An arrow
-from A to B tells the student "A goes into / becomes / causes B". Reject a drawing with a false or
-backwards arrow, a wrong label, an icon that would mislead, or anything its narration contradicts.
-Return {{"keep": [scene numbers that are fully correct]}}.
 
-{json.dumps([{"scene": i, "narration": scenes[i].get("narration_text"), "drawing": p} for i, p in plans.items()], ensure_ascii=False)}
-""", json_mode=True, system="You are a careful NEET subject editor. Output only JSON.")
-        keep = parse_json(raw).get("keep")
-        keep = keep if isinstance(keep, list) else []
-        for i, plan in plans.items():
-            if i in keep:
-                scenes[i]["doodle"] = plan
-        logger.info("Doodles for %r by %s: planned %s, kept %s", topic, provider, sorted(plans), keep)
-    except Exception as exc:
-        logger.warning("Doodles skipped: %s", exc)
-    return scenes
+def grounded_plan(raw, narration):
+    """The plan, only if its narration really says what it draws: every node is
+    named in it, and steps come in the spoken order."""
+    plan = clean_plan(raw)
+    if not plan:
+        return None
+    spoken = _words(narration)
+    for n in plan["nodes"]:
+        if not (_said(n["label"], spoken) or _said(n["cue"], spoken)):
+            return None
+    if plan["layout"] == "flow":
+        at = [next((k for k, w in enumerate(spoken) if _words(n["cue"])[:1] == [w]), None) for n in plan["nodes"]]
+        if None in at or at != sorted(at):
+            return None
+    if plan["footer"] and sum(_said(w, spoken) for w in _words(plan["footer"])) < len(_words(plan["footer"])) * 0.6:
+        plan["footer"] = ""
+    return plan
 
 
 # -- icons ------------------------------------------------------------------
 
-def icon_svg(name, cache_dir):
-    """Local path of a Tabler outline icon called ``name``, or None."""
-    if not name:
-        return None
-    cache = Path(cache_dir)
-    path, miss = cache / f"{name}.svg", cache / f"{name}.none"
-    if path.exists():
-        return str(path)
-    if miss.exists():
-        return None
-    try:
-        cache.mkdir(parents=True, exist_ok=True)
-        with httpx.Client(timeout=12, headers={"User-Agent": "edu-video/1.0"}) as client:
-            found = name
-            r = client.get(f"{ICON_API}/tabler/{name}.svg")
-            if r.status_code == 404:
-                # Only a variant of the same object counts (plant -> plant-2).
-                hits = client.get(f"{ICON_API}/search", params={"query": name, "prefix": "tabler", "limit": 32}).json()
-                options = [h.split(":", 1)[1] for h in hits.get("icons", [])]
-                found = next((o for o in options if re.fullmatch(re.escape(name) + r"-\d", o)), None)
-                r = client.get(f"{ICON_API}/tabler/{found}.svg") if found else None
-            if r is None or r.status_code == 404:
-                miss.write_text("")
-                return None
-            r.raise_for_status()
-            svg = r.text
-            if len(svg) > 20_000 or not svg.lstrip().startswith("<svg") or re.search(r"<!|<script|href", svg, re.I):
-                return None
-            path.write_text(svg.replace("currentColor", "#22262e"), encoding="utf-8")
-            return str(path)
-    except Exception as exc:
-        logger.info("Icon %s unavailable: %s", name, exc)
-        return None
+# Words that name something a line icon shows unmistakably. Anything else is
+# drawn as a labelled box: a wrong picture teaches a wrong thing.
+ICONS = {
+    "sun": "sun", "sunlight": "sun", "light": "bulb", "bulb": "bulb", "lamp": "bulb", "moon": "moon", "night": "moon",
+    "water": "droplet", "blood": "droplet", "drop": "droplet", "bile": "droplet", "juice": "droplet", "rain": "cloud-rain",
+    "cloud": "cloud", "air": "wind", "wind": "wind", "fire": "flame", "heat": "flame", "flame": "flame", "burning": "flame",
+    "temperature": "temperature", "ice": "snowflake", "leaf": "leaf", "leaves": "leaf", "plant": "plant-2", "plants": "plant-2",
+    "tree": "trees", "flower": "flower", "seed": "seeding", "seedling": "seeding", "apple": "apple", "fruit": "apple",
+    "food": "apple", "fish": "fish", "egg": "egg", "dog": "dog", "cat": "cat", "horse": "horse", "bird": "feather",
+    "feather": "feather", "heart": "heart", "lung": "lungs", "lungs": "lungs", "brain": "brain", "bone": "bone",
+    "eye": "eye", "ear": "ear", "tooth": "dental", "teeth": "dental", "virus": "virus",
+    "dna": "dna", "gene": "dna", "genes": "dna", "atom": "atom", "flask": "flask", "acid": "flask", "solution": "flask",
+    "battery": "battery", "magnet": "magnet", "electricity": "bolt", "electric": "bolt",
+    "current": "bolt", "lightning": "bolt", "energy": "bolt", "wire": "plug", "plug": "plug", "nuclear": "radioactive",
+    "uranium": "radioactive", "radioactive": "radioactive", "radioactivity": "radioactive", "earth": "world", "globe": "world",
+    "planet": "planet", "planets": "planet", "star": "star", "stars": "star", "rocket": "rocket", "satellite": "satellite",
+    "car": "car", "bicycle": "bike", "train": "train", "ship": "ship", "boat": "sailboat", "ball": "ball-football",
+    "hammer": "hammer", "iron": "hammer", "tool": "tools", "tools": "tools", "scale": "scale", "weight": "weight",
+    "clock": "clock", "time": "clock", "mountain": "mountain", "salt": "salt", "sugar": "candy", "glucose": "candy",
+    "diamond": "diamond", "ring": "circle", "camera": "camera", "microscope": "microscope", "telescope": "telescope",
+    "running": "run", "person": "user", "man": "user", "student": "user", "factory": "building-factory", "house": "home",
+}
+
+
+def icon_for(label):
+    """Icon name for a label, only when one of its words plainly names the thing."""
+    words = _words(label)
+    # A label about something else ("water potential", "light reactions") is not that thing.
+    if len(words) > 2:
+        return ""
+    return next((ICONS[w] for w in reversed(words) if w in ICONS), "")
+
+
+def icon_svg(name):
+    path = ICON_DIR / f"{name}.svg"
+    return str(path) if name and path.exists() else None
 
 
 # -- layout (pixels, origin top-left of the board) ----------------------------
@@ -245,6 +265,15 @@ def _grid(plan, W, H, top, bottom):
             spread(side["in"], "y", W * 0.15, top, bottom, size)
             spread(side["out"], "y", W * 0.85, top, bottom, size)
             boxes[side["center"][0]] = ((W / 2, top + h_all / 2), (270, min(260, h_all * 0.7)))
+    elif plan["layout"] == "list":
+        cols = 1 if portrait and len(nodes) <= 3 else 2 if portrait else min(3, len(nodes))
+        rows = -(-len(nodes) // cols)
+        cw, ch = (W - 60) / cols, h_all / rows
+        for i in range(len(nodes)):
+            in_row = len(nodes) - cols * (rows - 1) if i // cols == rows - 1 else cols
+            x0 = 30 + (W - 60 - cw * in_row) / 2
+            boxes[i] = ((x0 + cw * (i % cols + 0.5), top + ch * (i // cols + 0.5)),
+                        (min(300, cw - 30), min(210, ch - 16)))
     elif plan["layout"] == "flow":
         idx = list(range(len(nodes)))
         if portrait:
@@ -268,7 +297,43 @@ def _edge(box, has_icon, toward):
     return (x + dx * t, y + dy * t)
 
 
-def build_spec(scene, words, duration, orientation, fps, icon_dir):
+def _hits_segment(box, a, b):
+    """Does the line a-b pass through the (x, y, w, h) box?"""
+    x, y, w, h = box
+    for k in range(41):
+        px, py = a[0] + (b[0] - a[0]) * k / 40, a[1] + (b[1] - a[1]) * k / 40
+        if abs(px - x) < w / 2 and abs(py - y) < h / 2:
+            return True
+    return False
+
+
+def _label_spot(size, a, b, arrows, taken, W, H):
+    """A free place beside the arrow a-b, clear of every arrow, node and label."""
+    w, h = size
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = (dx * dx + dy * dy) ** 0.5 or 1.0
+    nx, ny = -dy / length, dx / length
+    if ny > 0:                      # above the arrow first
+        nx, ny = -nx, -ny
+    # How far a box reaches towards the line, plus half an arrowhead.
+    reach = abs(nx) * w / 2 + abs(ny) * h / 2 + 20
+    for extra in (0, 10):
+        for part in (0.5, 0.4, 0.6, 0.3, 0.7):
+            for side in (1, -1):
+                x = a[0] + dx * part + nx * side * (reach + extra)
+                y = a[1] + dy * part + ny * side * (reach + extra)
+                box = (x, y, w + 8, h + 6)
+                if not (w / 2 < x < W - w / 2 and h / 2 < y < H - h / 2):
+                    continue
+                if any(_hits_segment(box, p, q) for p, q in arrows):
+                    continue
+                if any(abs(x - t[0]) < (w + t[2]) / 2 + 4 and abs(y - t[1]) < (h + t[3]) / 2 + 4 for t in taken):
+                    continue
+                return x, y
+    return None
+
+
+def build_spec(scene, words, duration, orientation, fps):
     """Renderer spec for a scene's doodle, or None."""
     plan = scene.get("doodle")
     if not plan or not enabled():
@@ -293,21 +358,23 @@ def build_spec(scene, words, duration, orientation, fps, icon_dir):
     nodes = []
     for i, n in enumerate(plan["nodes"]):
         box = boxes[i]
-        svg = icon_svg(n["icon"], icon_dir)
+        svg = icon_svg(icon_for(n["label"]))
         heading = plan["layout"] == "compare" and [m["side"] for m in plan["nodes"][:i]].count(n["side"]) == 0
         nodes.append({"label": n["label"], "svg": svg, "at": box[0], "wh": box[1], "time": round(times[i], 2),
                       "px": 30 if heading else 24, "color": i if plan["layout"] != "compare" else int(n["side"] == "right")})
-    links = []
+    ends = []
     for e in plan["links"]:
         A, B = nodes[e["from"]], nodes[e["to"]]
-        a = _edge((A["at"], A["wh"]), A["svg"], B["at"])
-        b = _edge((B["at"], B["wh"]), B["svg"], A["at"])
-        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
-        flat = abs(b[0] - a[0]) > abs(b[1] - a[1])
-        length = abs(b[0] - a[0]) if flat else 170
-        label = e["label"] if length >= 70 else ""
-        links.append({"from": e["from"], "to": e["to"], "a": a, "b": b, "label": label, "lw": max(60, length),
-                      "lat": (mid[0], mid[1] - 22) if flat else (mid[0] + 95, mid[1])})
+        ends.append((_edge((A["at"], A["wh"]), A["svg"], B["at"]), _edge((B["at"], B["wh"]), B["svg"], A["at"])))
+    taken = [(*n["at"], min(n["wh"][0], len(n["label"]) * 13 + 70), n["wh"][1] if n["svg"] else 84) for n in nodes]
+    links = []
+    for e, (a, b) in zip(plan["links"], ends):
+        size = (len(e["label"]) * 10 + 8, 26)
+        spot = _label_spot(size, a, b, ends, taken, W, H) if e["label"] else None
+        if spot:
+            taken.append((*spot, *size))
+        links.append({"from": e["from"], "to": e["to"], "a": a, "b": b,
+                      "label": e["label"] if spot else "", "lw": size[0], "lat": spot or a})
     footer = {"text": plan["footer"], "at": (W / 2, H - 42), "px": 27, "w": W - 80,
               "time": round(duration * 0.8, 2)} if plan["footer"] else None
     return {
