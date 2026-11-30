@@ -156,6 +156,8 @@ async def generate_quiz(
     num_questions: int = DEFAULT_QUESTIONS,
 ) -> GeneratedQuiz:
     settings = get_settings()
+    if settings.quiz_llm_enabled and not is_task_configured("quiz_generate"):
+        raise QuizUnavailable("No AI API key for quizzes is configured in MongoDB.", 503)
     count = max(MIN_QUESTIONS, min(MAX_QUESTIONS, int(num_questions)))
     mix = mix_for(count)
 
@@ -227,8 +229,6 @@ async def generate_quiz(
         except Exception:
             logger.exception("Quiz %r: AI question generation failed", topic)
             notes.append("The AI could not produce a usable quiz, so these questions were built directly from the textbook text.")
-    elif not is_task_configured("quiz_generate"):
-        notes.append("No AI API key is configured; questions were built directly from the textbook text.")
 
     # ---- 2. Rule-based top-up ------------------------------------------
     if len(questions) < count:

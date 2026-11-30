@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional, Union
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from app.core.runtime_keys import MissingProviderKey
 from app.rag.retriever import RetrievalResult, retriever
 from app.utils.chunk_logger import chunk_logger
 from app.database.qdrant import qdrant_db
@@ -32,6 +33,8 @@ async def ask_question(request: QueryRequest) -> RetrievalResult:
     Extracts relevant chunks, logs them directly into the dedicated
     'retrieved_chunks.log' file, and returns the grounded Gemini answer, context, and chunks.
     """
+    if request.generate_answer and not is_task_configured("doubt_answer"):
+        raise MissingProviderKey("No AI API key for answers is configured in MongoDB.")
     try:
         # On a worker thread: the embedding search would otherwise stall the server.
         result = await asyncio.to_thread(
@@ -47,7 +50,7 @@ async def ask_question(request: QueryRequest) -> RetrievalResult:
 
         if request.generate_answer and result.context_text:
             if not is_task_configured("doubt_answer"):
-                result.answer = "Error: no AI API key is configured in .env. Cannot generate an explanation."
+                result.answer = "Error: no AI API key is configured in MongoDB. Cannot generate an explanation."
             else:
                 try:
                     answer = await gemini_service.answer_question(
@@ -62,6 +65,8 @@ async def ask_question(request: QueryRequest) -> RetrievalResult:
                     result.answer = f"Error: answer generation failed: {str(e)}"
 
         return result
+    except MissingProviderKey:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -84,4 +89,4 @@ async def get_chunks_log(max_bytes: int = Query(default=16384, ge=1024, le=10485
 @router.get("/database-status")
 async def get_database_status() -> Dict[str, Any]:
     """Get Qdrant collection status and diagnostic info."""
-    return qdrant_db.get_collection_info()
+    return await asyncio.to_thread(qdrant_db.get_collection_info)

@@ -1,16 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
-  API_BASE_URL, askDoubt, generateVideo, getFlashcards, getMediaToken, getVideo, updateLessonProgress,
+  API_BASE_URL, generateVideo, getFlashcards, getMediaToken, getVideo, updateLessonProgress,
 } from '../services/api'
-import { INDEXED_UPTO, NCERT } from '../components/StudyPlan'
+import { NCERT } from '../components/StudyPlan'
 
-const SUBJECT_COLORS = {
-  physics: ['#2563eb', '#60a5fa'],
-  chemistry: ['#8b5cf6', '#c4b5fd'],
-  biology: ['#10b981', '#5eead4'],
-}
-const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75]
 
 const partLabel = (part) => {
@@ -39,8 +33,8 @@ function buildPlayableUrl(rawUrl, mediaToken, download = false) {
   return url.toString()
 }
 
-// The NCERT chapter this lesson belongs to, and the one after it.
-function chapterInfo(lesson) {
+// Resolve the chapter number for the lesson header.
+function resolveChapterNumber(lesson) {
   const subject = (lesson.resolved_subject || lesson.subject || '').toLowerCase()
   const cls = classOf(lesson.resolved_class_level || lesson.class_level)
   const book = NCERT[subject]?.[cls]
@@ -55,18 +49,10 @@ function chapterInfo(lesson) {
     const i = book.findIndex((t) => t.toLowerCase() === String(lesson.topic || '').toLowerCase())
     if (i >= 0) n = i + 1
   }
-  if (!n || !book) return { subject, cls, n: n || null, next: null }
-  let next = null
-  if (n < book.length) next = { subject, cls, n: n + 1, title: book[n] }
-  else if (cls === '11' && NCERT[subject]?.['12']) next = { subject, cls: '12', n: 1, title: NCERT[subject]['12'][0] }
-  if (next) {
-    const limit = INDEXED_UPTO[`${next.subject}-${next.cls}`]
-    next.available = !limit || next.n <= limit
-  }
-  return { subject, cls, n, name: lesson.chapter_name || book[n - 1], next }
+  return n || null
 }
 
-function Sheet({ title, icon, onClose, children, wide }) {
+function Sheet({ title, onClose, children, wide }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
@@ -76,7 +62,7 @@ function Sheet({ title, icon, onClose, children, wide }) {
     <div className="wl-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div className={`wl-sheet${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="wl-sheet-h">
-          <span>{icon} {title}</span>
+          <h2>{title}</h2>
           <button type="button" className="wl-x" onClick={onClose} aria-label="Close">×</button>
         </div>
         <div className="wl-sheet-b">{children}</div>
@@ -95,7 +81,6 @@ const Icon = {
   share: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.6 13.5 6.8 4M15.4 6.5 8.6 10.5" /></svg>,
   regen: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v5h-5" /></svg>,
   fs: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3" /></svg>,
-  doubt: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /><path d="M12 7v.01M12 10c1.5 0 2 1 2 2s-1 1.3-1 2" strokeLinecap="round" /></svg>,
   play: <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8V4z" /></svg>,
   pause: <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>,
   vol: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></svg>,
@@ -108,9 +93,9 @@ export default function VideoPlayer() {
   const [lesson, setLesson] = useState(null)
   const [error, setError] = useState(null)
   const [progress, setProgress] = useState({ completed: false, saved: false, notes: '' })
-  const [sheet, setSheet] = useState(null) // 'doubt' | 'cards' | 'transcript' | 'notes'
+  const [sheet, setSheet] = useState(null) // 'cards' | 'transcript' | 'notes'
   const [toast, setToast] = useState(null)
-  const [busy, setBusy] = useState(null) // 'regen' | 'next'
+  const [regenerating, setRegenerating] = useState(false)
 
   // player state
   const videoRef = useRef(null)
@@ -179,7 +164,7 @@ export default function VideoPlayer() {
     return words.slice(from, wi + 1).map((w, i) => ({ w: w[0], lit: from + i === wi }))
   }, [scene, t])
 
-  const info = useMemo(() => (lesson ? chapterInfo(lesson) : null), [lesson])
+  const chapterNumber = useMemo(() => (lesson ? resolveChapterNumber(lesson) : null), [lesson])
 
   // ---- player controls ----
   const toggle = useCallback(() => {
@@ -236,7 +221,7 @@ export default function VideoPlayer() {
 
   const onEnded = () => {
     setPlaying(false)
-    if (!progress.completed) saveProgress({ completed: true }, 'Lesson finished: marked complete ✓')
+    if (!progress.completed) saveProgress({ completed: true }, 'Lesson finished: marked complete')
   }
 
   const share = async () => {
@@ -251,8 +236,9 @@ export default function VideoPlayer() {
     }
   }
 
-  const startLesson = async (payload, kind) => {
-    setBusy(kind)
+  const regenerate = async () => {
+    if (!window.confirm(`Make a fresh version of “${lesson.topic}”? This one stays in your library.`)) return
+    setRegenerating(true)
     try {
       const r = await generateVideo({
         duration_seconds: lesson.duration_seconds || 60,
@@ -260,30 +246,21 @@ export default function VideoPlayer() {
         voice_language: lesson.voice_language || 'en-IN',
         caption_language: lesson.caption_language || lesson.voice_language || 'en-IN',
         pace: lesson.pace || 1,
-        ...payload,
+        topic: lesson.topic,
+        subject: lesson.subject || undefined,
+        class_level: lesson.class_level || undefined,
       })
       nav(`/generate/${r.data.job_id}`)
     } catch (err) {
-      setBusy(null)
+      setRegenerating(false)
       flash(err.response?.data?.detail || 'Couldn’t start the lesson. Try again.')
     }
   }
-  const regenerate = () => {
-    if (!window.confirm(`Make a fresh version of “${lesson.topic}”? This one stays in your library.`)) return
-    startLesson({ topic: lesson.topic, subject: lesson.subject || undefined, class_level: lesson.class_level || undefined }, 'regen')
-  }
-  const playNext = () => {
-    const nx = info?.next
-    if (!nx?.available) return
-    startLesson({ topic: nx.title, subject: nx.subject, class_level: nx.cls }, 'next')
-  }
-
   // ---- render ----
   if (error) {
     return (
       <div className="wl-page">
         <div className="wl-wrap wl-state">
-          <span className="wl-state-ic">😔</span>
           <h1>Lesson unavailable</h1>
           <p>{error}</p>
           <Link to="/search" className="wl-btn primary">← Back to Search</Link>
@@ -300,40 +277,37 @@ export default function VideoPlayer() {
   }
 
   const subject = (lesson.resolved_subject || lesson.subject || '').toLowerCase()
-  const [acc, acc2] = SUBJECT_COLORS[subject] || ['#e11d33', '#ff8a5c']
   const cls = classOf(lesson.resolved_class_level || lesson.class_level)
   const videoUrl = buildPlayableUrl(lesson.video_url, lesson.mediaToken)
   const downloadUrl = buildPlayableUrl(lesson.video_url, lesson.mediaToken, true)
   const portrait = lesson.orientation === 'portrait'
   const total = dur || lesson.duration_seconds || 60
   const showChrome = !playing || !idle
-  const sourceText = lesson.source_label
-    || (info?.n ? `NCERT Class ${cls} ${titleCase(subject)} · Chapter ${info.n}${info.name ? ` ${info.name}` : ''}` : `NCERT Class ${cls} ${titleCase(subject)}`)
 
   return (
-    <div className="wl-page" style={{ '--acc': acc, '--acc2': acc2 }}>
-      <div className="wl-glow a" /><div className="wl-glow b" />
+    <div className="wl-page">
       <div className="wl-wrap">
-        <div className="wl-crumb">
-          <Link to="/search">Search</Link> ›{' '}
-          {subject && <><Link to={`/search?subject=${subject}${cls ? `&class=${cls}` : ''}`}>{titleCase(subject)}</Link> ›{' '}</>}
-          <span className="on">{lesson.topic}</span>
-        </div>
+        <nav className="wl-crumb" aria-label="Lesson navigation">
+          <Link to="/search">Search</Link>
+          {subject && (
+            <>
+              <span aria-hidden="true">/</span>
+              <Link to={`/search?subject=${subject}${cls ? `&class=${cls}` : ''}`}>{titleCase(subject)}</Link>
+            </>
+          )}
+        </nav>
 
-        <div className="wl-head">
-          <span className="wl-eyebrow">✓ Lesson ready</span>
+        <header className="wl-head">
           <h1>{lesson.topic || 'Video lesson'}</h1>
-          <div className="wl-tags">
-            {subject && <span className="wl-tag sub">{subject.toUpperCase()}</span>}
-            {cls && <span className="wl-tag cls">CLASS {cls}</span>}
-            <span className="wl-tag meta">⏱ {fmt(total)}</span>
-            <span className="wl-tag meta">🎬 {scenes.length} scene{scenes.length === 1 ? '' : 's'}</span>
-            {info?.n && <span className="wl-tag meta">📖 NCERT Ch {info.n}</span>}
-            {progress.completed && <span className="wl-tag done">✓ Completed</span>}
+          <div className="wl-meta">
+            {cls && <span>Class {cls}</span>}
+            {chapterNumber && <span>NCERT chapter {chapterNumber}</span>}
+            <span>{fmt(total)}</span>
+            {progress.completed && <span className="wl-completed">Completed</span>}
           </div>
-        </div>
+        </header>
 
-        <div className={`wl-grid${portrait ? ' portrait' : ''}`}>
+        <div className="wl-grid">
           <div className="wl-main">
             <div
               ref={playerRef}
@@ -359,9 +333,7 @@ export default function VideoPlayer() {
                 }}
                 onError={() => setError('This video file could not be played. It may have been removed; try Regenerate from Search.')}
               />
-              <span className="wl-ptag">{CIRCLED[cur] || cur + 1} {partLabel(scene?.part).toUpperCase()}</span>
-              {res && <span className="wl-pres">{res}p<b>{res >= 720 ? '·HD' : ''}</b></span>}
-              {!playing && t < 0.2 && <div className="wl-ptitle">{lesson.topic}</div>}
+              {res && <span className="wl-pres">{res}p</span>}
               {!playing && (
                 <button type="button" className="wl-pplay" onClick={toggle} aria-label="Play" />
               )}
@@ -374,7 +346,7 @@ export default function VideoPlayer() {
                   <span className="wl-ptime">{fmt(t)} / {fmt(total)}</span>
                   <span className="wl-sp" />
                   <button type="button" className="wl-cbtn txt" onClick={() => { const i = (SPEEDS.indexOf(speed) + 1) % SPEEDS.length; setSpeed(SPEEDS[i]); if (videoRef.current) videoRef.current.playbackRate = SPEEDS[i] }} aria-label="Playback speed">{speed}×</button>
-                  <button type="button" className={`wl-cbtn txt${cc ? ' on' : ''}`} onClick={() => setCc((v) => !v)} aria-label="Captions" title={scenes.some((s) => s.words.length) ? 'Captions' : 'Captions are burned into this video'}>CC</button>
+                  <button type="button" className={`wl-cbtn txt${cc ? ' on' : ''}`} onClick={() => setCc((v) => !v)} aria-label="Captions" aria-pressed={cc} title={scenes.some((s) => s.words.length) ? 'Captions' : 'Captions are burned into this video'}>CC</button>
                   <button type="button" className="wl-cbtn" onClick={() => { const v = videoRef.current; if (v) { v.muted = !v.muted; setMuted(v.muted) } }} aria-label={muted ? 'Unmute' : 'Mute'}>{muted ? Icon.mute : Icon.vol}</button>
                   <button type="button" className="wl-cbtn" onClick={fullscreen} aria-label="Full screen">{Icon.fs}</button>
                 </div>
@@ -402,78 +374,51 @@ export default function VideoPlayer() {
             </div>
 
             <div className="wl-actions">
-              <Link to={`/quiz/${jobId}`} className="wl-btn primary">📝 Take the Quiz</Link>
-              <button type="button" className="wl-btn accent" onClick={() => { videoRef.current?.pause(); setSheet('doubt') }}>{Icon.doubt}Ask a Doubt</button>
+              <Link to={`/quiz/${jobId}`} className="wl-btn primary">Take quiz</Link>
             </div>
-            <div className="wl-tools">
+            <div className="wl-tools" role="group" aria-label="Study tools">
               <button type="button" className="wl-tool" onClick={() => setSheet('cards')}>{Icon.cards}Flashcards</button>
               <button type="button" className="wl-tool" onClick={() => setSheet('transcript')}>{Icon.transcript}Transcript</button>
-              <button type="button" className={`wl-tool${progress.notes ? ' has' : ''}`} onClick={() => setSheet('notes')}>{Icon.notes}My Notes</button>
-              <button type="button" className={`wl-tool${progress.completed ? ' on' : ''}`} onClick={() => saveProgress({ completed: !progress.completed }, progress.completed ? 'Marked as not complete' : 'Marked complete ✓')}>{Icon.check}{progress.completed ? 'Completed' : 'Mark complete'}</button>
-              <button type="button" className={`wl-tool${progress.saved ? ' saved' : ''}`} onClick={() => saveProgress({ saved: !progress.saved }, progress.saved ? 'Removed from saved' : 'Saved to your library')}>{Icon.save}{progress.saved ? 'Saved' : 'Save'}</button>
-              <a className="wl-tool" href={downloadUrl} download={`${lesson.topic || 'lesson'}.mp4`} onClick={() => flash('Download started')}>{Icon.download}Download</a>
-              <button type="button" className="wl-tool" onClick={share}>{Icon.share}Share</button>
-              <button type="button" className="wl-tool" onClick={regenerate} disabled={!!busy}>{Icon.regen}{busy === 'regen' ? 'Starting…' : 'Regenerate'}</button>
-              <button type="button" className="wl-tool" onClick={fullscreen}>{Icon.fs}Full screen</button>
+              <button type="button" className={`wl-tool${progress.notes ? ' has' : ''}`} onClick={() => setSheet('notes')}>{Icon.notes}My notes</button>
+              <details className="wl-more">
+                <summary>More actions</summary>
+                <div className="wl-more-items">
+                  <button type="button" className={`wl-tool${progress.completed ? ' on' : ''}`} onClick={() => saveProgress({ completed: !progress.completed }, progress.completed ? 'Marked as not complete' : 'Marked complete')}>{Icon.check}{progress.completed ? 'Completed' : 'Mark complete'}</button>
+                  <button type="button" className={`wl-tool${progress.saved ? ' saved' : ''}`} onClick={() => saveProgress({ saved: !progress.saved }, progress.saved ? 'Removed from saved' : 'Saved to your library')}>{Icon.save}{progress.saved ? 'Saved' : 'Save'}</button>
+                  <a className="wl-tool" href={downloadUrl} download={`${lesson.topic || 'lesson'}.mp4`} onClick={() => flash('Download started')}>{Icon.download}Download</a>
+                  <button type="button" className="wl-tool" onClick={share}>{Icon.share}Share</button>
+                  <button type="button" className="wl-tool" onClick={regenerate} disabled={regenerating}>{Icon.regen}{regenerating ? 'Starting…' : 'Regenerate'}</button>
+                  <button type="button" className="wl-tool" onClick={fullscreen}>{Icon.fs}Full screen</button>
+                </div>
+              </details>
             </div>
           </div>
 
-          <aside className="wl-side">
-            <div className="wl-panel">
-              <div className="wl-ph">🎬 In this lesson</div>
-              <div className="wl-scenes">
+          <aside className="wl-side" aria-label="Lesson details">
+            <section className="wl-panel">
+              <h2>Lesson outline</h2>
+              <ol className="wl-scenes">
                 {scenes.map((s, i) => (
-                  <button type="button" key={i} className={`wl-scene${i === cur ? ' on' : ''}`} onClick={() => seek(s.at, true)}>
-                    <span className="n">{i + 1}</span>
-                    <span className="m"><b>{partLabel(s.part)}</b><span>{s.title || '—'}</span></span>
-                    <span className="t">{fmt(s.at)}</span>
-                  </button>
+                  <li key={i}>
+                    <button type="button" className={`wl-scene${i === cur ? ' on' : ''}`}
+                      aria-current={i === cur ? 'step' : undefined} onClick={() => seek(s.at, true)}>
+                      <span className="n" aria-hidden="true">{String(i + 1).padStart(2, '0')}</span>
+                      <span className="m"><b>{s.title || partLabel(s.part)}</b>
+                        {s.title && s.title !== partLabel(s.part) && <span>{partLabel(s.part)}</span>}
+                      </span>
+                      <span className="t">{fmt(s.at)}</span>
+                    </button>
+                  </li>
                 ))}
-              </div>
-            </div>
-
-            <div className="wl-panel">
-              <div className="wl-ph">📖 Source</div>
-              <div className="wl-cite">
-                <span className="bk">📘</span>
-                <span>Every claim in this video is drawn from <b>{sourceText}</b>, with on-screen chapter citations. Nothing comes from the open web.</span>
-              </div>
-              {lesson.sources?.length > 0 && (
-                <div className="wl-srcs">
-                  {lesson.sources.slice(0, 5).map((s, i) => <span key={i}><b>{s.chapter}</b> {s.title}</span>)}
-                </div>
-              )}
-            </div>
-
-            <div className="wl-panel">
-              <div className="wl-ph">⏭️ Up next</div>
-              {info?.next ? (
-                <div className={`wl-next${info.next.available ? '' : ' off'}`}>
-                  <div className="th" />
-                  <div className="m">
-                    <small>{titleCase(info.next.subject)} · Class {info.next.cls} · Ch {info.next.n}</small>
-                    <b>{info.next.title}</b>
-                    {!info.next.available && <em>Not in the textbook library yet</em>}
-                  </div>
-                  <button type="button" className="go" onClick={playNext} disabled={!info.next.available || !!busy} aria-label={`Generate a lesson on ${info.next.title}`}>
-                    {busy === 'next' ? <span className="wl-mini-spin" /> : <svg viewBox="0 0 24 24" fill="#fff"><path d="M5 3l14 9-14 9V3z" /></svg>}
-                  </button>
-                </div>
-              ) : (
-                <div className="wl-next">
-                  <div className="m"><small>Keep going</small><b>Pick your next topic</b></div>
-                  <Link className="go" to="/search" aria-label="Search for another topic"><svg viewBox="0 0 24 24" fill="#fff"><path d="M5 3l14 9-14 9V3z" /></svg></Link>
-                </div>
-              )}
-            </div>
+              </ol>
+            </section>
           </aside>
         </div>
       </div>
 
-      {sheet === 'doubt' && <DoubtSheet lesson={lesson} scene={scene} onClose={() => setSheet(null)} />}
       {sheet === 'cards' && <CardsSheet jobId={jobId} initial={lesson.flashcards} onClose={() => setSheet(null)} />}
       {sheet === 'transcript' && (
-        <Sheet title="Transcript" icon="📄" onClose={() => setSheet(null)} wide>
+        <Sheet title="Transcript" onClose={() => setSheet(null)} wide>
           {scenes.some((s) => s.text) ? (
             <div className="wl-trans">
               {scenes.map((s, i) => (
@@ -501,98 +446,6 @@ export default function VideoPlayer() {
       )}
       {toast && <div className="wl-toast" role="status">{toast}</div>}
     </div>
-  )
-}
-
-// Just enough Markdown for tutor answers: headings, bold, bullets, quotes.
-function inline(text) {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
-    if (/^\*\*[^*]+\*\*$/.test(part)) return <b key={i}>{part.slice(2, -2)}</b>
-    if (/^`[^`]+`$/.test(part)) return <code key={i}>{part.slice(1, -1)}</code>
-    return part.replace(/(^|\s)\*([^*\s][^*]*)\*/g, '$1$2')
-  })
-}
-function RichText({ text }) {
-  const blocks = []
-  let list = null
-  String(text || '').split('\n').forEach((raw, i) => {
-    const line = raw.trimEnd()
-    const bullet = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/.exec(line)
-    if (bullet) {
-      if (!list) { list = []; blocks.push(<ul key={`u${i}`}>{list}</ul>) }
-      list.push(<li key={i}>{inline(bullet[1])}</li>)
-      return
-    }
-    list = null
-    if (!line.trim()) return
-    const heading = /^#{1,6}\s+(.*)$/.exec(line)
-    if (heading) blocks.push(<p key={i} className="h">{inline(heading[1].replace(/\*\*/g, ''))}</p>)
-    else if (line.startsWith('>')) blocks.push(<blockquote key={i}>{inline(line.replace(/^>\s?/, ''))}</blockquote>)
-    else if (/^-{3,}$/.test(line.trim())) blocks.push(<hr key={i} />)
-    else blocks.push(<p key={i}>{inline(line)}</p>)
-  })
-  return <div className="wl-rich">{blocks}</div>
-}
-
-function DoubtSheet({ lesson, scene, onClose }) {
-  const [q, setQ] = useState('')
-  const [thread, setThread] = useState([])
-  const [loading, setLoading] = useState(false)
-  const endRef = useRef(null)
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [thread, loading])
-
-  const ask = async (e) => {
-    e.preventDefault()
-    const question = q.trim()
-    if (question.length < 2 || loading) return
-    setQ(''); setLoading(true)
-    try {
-      const r = await askDoubt({
-        query: `${question} (topic: ${lesson.topic})`,
-        subject: lesson.resolved_subject || lesson.subject || undefined,
-        class_level: classOf(lesson.resolved_class_level || lesson.class_level) || undefined,
-      })
-      const answer = r.data.answer || 'I couldn’t find this in the textbook. Try asking it differently.'
-      const chapters = [...new Map((r.data.chunks || [])
-        .filter((c) => c.chapter_number || c.chapter_name)
-        .map((c) => [`${c.chapter_number}`, `Ch ${c.chapter_number}${c.chapter_name ? ` · ${c.chapter_name}` : ''}`])).values()].slice(0, 3)
-      setThread((th) => [...th, { q: question, a: answer, chapters, error: answer.startsWith('Error:') }])
-    } catch (err) {
-      setThread((th) => [...th, { q: question, a: err.response?.data?.detail || 'Couldn’t reach the tutor. Try again.', error: true }])
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return (
-    <Sheet title="Ask a doubt" icon="💬" onClose={onClose} wide>
-      <div className="wl-chat">
-        {thread.length === 0 && !loading && (
-          <div className="wl-empty">
-            Ask anything about <b>{lesson.topic}</b>. Answers come only from your NCERT textbook.
-            <div className="wl-sugs">
-              {[`Explain ${partLabel(scene?.part).toLowerCase()} again in simple words`, 'What do NEET questions ask from this?', 'Give me a real-life example'].map((s) => (
-                <button type="button" key={s} onClick={() => setQ(s)}>{s}</button>
-              ))}
-            </div>
-          </div>
-        )}
-        {thread.map((m, i) => (
-          <div key={i} className="wl-qa">
-            <div className="wl-q">{m.q}</div>
-            <div className={`wl-a${m.error ? ' err' : ''}`}><RichText text={m.a} />
-              {m.chapters?.length > 0 && <div className="wl-a-src">📖 {m.chapters.join('  ·  ')}</div>}
-            </div>
-          </div>
-        ))}
-        {loading && <div className="wl-a wl-typing"><i /><i /><i /></div>}
-        <div ref={endRef} />
-      </div>
-      <form className="wl-ask" onSubmit={ask}>
-        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type your doubt…" maxLength={400} />
-        <button type="submit" className="wl-btn primary" disabled={loading || q.trim().length < 2}>Ask</button>
-      </form>
-    </Sheet>
   )
 }
 
@@ -636,7 +489,7 @@ function CardsSheet({ jobId, initial, onClose }) {
 
   const card = cards[i]
   return (
-    <Sheet title="Flashcards" icon="🃏" onClose={onClose}>
+    <Sheet title="Flashcards" onClose={onClose}>
       {loading ? (
         <div className="wl-empty"><div className="wl-spinner" />Writing flashcards from this lesson…</div>
       ) : err ? (
@@ -652,7 +505,7 @@ function CardsSheet({ jobId, initial, onClose }) {
             <span>{i + 1} / {cards.length}</span>
             <button type="button" className="wl-btn" onClick={() => go(1)}>→</button>
           </div>
-          <button type="button" className="wl-link" onClick={() => load(true)}>↻ Make a new set</button>
+          <button type="button" className="wl-link" onClick={() => load(true)}>Make a new set</button>
         </>
       ) : null}
     </Sheet>
@@ -688,7 +541,7 @@ function NotesSheet({ initial, now, onSave, onClose }) {
   }
 
   return (
-    <Sheet title="My notes" icon="✏️" onClose={close} wide>
+    <Sheet title="My notes" onClose={close} wide>
       <textarea
         ref={ref}
         className="wl-notes"
@@ -699,9 +552,9 @@ function NotesSheet({ initial, now, onSave, onClose }) {
         maxLength={20000}
       />
       <div className="wl-notes-f">
-        <button type="button" className="wl-btn" onClick={stamp}>⏱ Add timestamp {now}</button>
+        <button type="button" className="wl-btn" onClick={stamp}>Add timestamp {now}</button>
         <span className={`wl-notes-s ${state}`}>
-          {state === 'saving' ? 'Saving…' : state === 'dirty' ? 'Editing…' : state === 'error' ? 'Not saved. Retrying on close' : 'Saved ✓'}
+          {state === 'saving' ? 'Saving…' : state === 'dirty' ? 'Editing…' : state === 'error' ? 'Not saved. Retrying on close' : 'Saved'}
         </span>
       </div>
     </Sheet>

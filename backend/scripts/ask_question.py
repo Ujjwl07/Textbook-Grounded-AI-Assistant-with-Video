@@ -37,6 +37,7 @@ if str(BACKEND_DIR) not in sys.path:
 from dotenv import load_dotenv
 load_dotenv(BACKEND_DIR / ".env")
 
+from app.services.runtime_key_store import load_keys_for_cli
 from app.rag.retriever import retriever
 from app.utils.chunk_logger import chunk_logger
 from app.database.qdrant import qdrant_db
@@ -77,7 +78,7 @@ def execute_query(query: str, subject: str = None, class_level: str = None, chap
         print("=" * 80)
         print("  [!] DATABASE CONNECTION ERROR:")
         print(f"      {conn_err}")
-        print("      Check QDRANT_URL and QDRANT_API_KEY in backend/.env.")
+        print("      Check QDRANT_URL and the Qdrant key stored in MongoDB.")
         print("=" * 80 + "\n")
         return None
     except Exception as exc:
@@ -115,8 +116,8 @@ def execute_query(query: str, subject: str = None, class_level: str = None, chap
         if not gemini_service.is_configured:
             print("=" * 80)
             print("  [!] LLM CONFIGURATION ERROR:")
-            print("      GEMINI_API_KEY is not configured in backend/.env.")
-            print("      Add GEMINI_API_KEY=<your_key> to backend/.env to generate AI explanations.")
+            print("      GEMINI_API_KEY is not configured in MongoDB.")
+            print("      Set the Gemini key in Swagger to generate AI explanations.")
             print("=" * 80 + "\n")
         elif result.context_text:
             print("=" * 80)
@@ -185,6 +186,7 @@ def main():
     parser.add_argument("--status", action="store_true", help="Check Qdrant database status")
 
     args = parser.parse_args()
+    asyncio.run(load_keys_for_cli())
 
     if args.status:
         print_banner()

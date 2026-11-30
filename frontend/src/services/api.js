@@ -45,10 +45,6 @@ export async function getFlashcards(jobId, refresh = false) {
   return api.post(`/video/${jobId}/flashcards`, null, { params: { refresh }, timeout: 120000 })
 }
 
-export async function askDoubt(payload) {
-  return api.post('/query/ask', { top_k: 5, generate_answer: true, ...payload }, { timeout: 90000 })
-}
-
 export async function listVideos() {
   return api.get('/videos')
 }

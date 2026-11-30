@@ -23,6 +23,7 @@ from app.video.animation_engine import (
 )
 from app.video.vmake_integration import VMakeIntegration
 from app.core.config import get_settings
+from app.core.runtime_keys import require_runtime_values
 
 logger = logging.getLogger(__name__)
 
@@ -95,10 +96,6 @@ class VideoAssembler:
         self.subtitle_engine_portrait = SubtitleEngine(font_size=30, max_width=600, band_height=150, max_lines=3)
         self.subtitle_engine_portrait.band_margin_bottom = 70
         self.settings = get_settings()
-
-        # Configure VMake.ai Integration. It stays inert unless both a key and
-        # the VMAKE_ENABLED flag are set (see Settings.vmake_active).
-        self.vmake = VMakeIntegration(self.settings.vmake_api_key if self.settings.vmake_active else "")
 
         # Populated after each assemble_full_video call; consumed by the benchmark script.
         self.last_render_stats = {}
@@ -207,7 +204,9 @@ class VideoAssembler:
         clips = []
         temp_files = []
 
-        if scenes and not self.vmake.is_enabled() and os.environ.get("VIDEO_PARALLEL", "1") != "0":
+        vmake_keys = require_runtime_values("VMAKE_API_KEY") if self.settings.vmake_enabled else ("",)
+        vmake = VMakeIntegration(vmake_keys[0])
+        if scenes and not vmake.is_enabled() and os.environ.get("VIDEO_PARALLEL", "1") != "0":
             return await self._assemble_parallel(scenes, subject, output_path, temp_dir, size, timer,
                                                  orientation=orientation, bookend=bookend,
                                                  report=report, timeline=timeline,
@@ -281,9 +280,9 @@ class VideoAssembler:
 
                 # Determine if we should generate a background video with VMake.ai
                 bg_video_url = None
-                if self.vmake.is_enabled():
+                if vmake.is_enabled():
                     with timer.time("vmake_background"):
-                        bg_video_url = self.vmake.generate_background(scene["part"], subject)
+                        bg_video_url = vmake.generate_background(scene["part"], subject)
 
                 # If background video is available, render transparent slide, otherwise solid
                 use_bg_video = bg_video_url is not None
@@ -301,7 +300,7 @@ class VideoAssembler:
 
                             urllib.request.urlretrieve(bg_video_url, bg_video_path)
                             temp_files.append(bg_video_path)
-                            scene_video = self.vmake.composite_slide_over_bg(slide_path, bg_video_path, duration)
+                            scene_video = vmake.composite_slide_over_bg(slide_path, bg_video_path, duration)
                         except Exception as e:
                             logger.error("Failed to use VMake background: %s. Falling back to standard slide.", e)
                             img_clip = ImageClip(slide_path, duration=duration)
@@ -395,7 +394,7 @@ class VideoAssembler:
                 "scenes": len(scenes),
                 "video_duration_seconds": round(video_duration or 0.0, 2),
                 "output_size_bytes": os.path.getsize(output_path) if os.path.exists(output_path) else 0,
-                "vmake_enabled": self.vmake.is_enabled(),
+                "vmake_enabled": vmake.is_enabled(),
                 "fps": self.settings.video_fps,
                 "resolution": f"{size[0]}x{size[1]}",
                 "orientation": orientation,

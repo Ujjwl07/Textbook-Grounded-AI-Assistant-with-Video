@@ -2,6 +2,9 @@ import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
+from app.core.runtime_keys import KEY_GROUPS, MissingProviderKey, require_runtime_values
+from app.core.config import get_settings
+from app.llm.llm_router import is_task_configured
 from app.models.schemas import GenerateRequest, GenerateResponse
 from app.services.auth_service import get_current_user, get_user_from_token
 from app.services.database import database
@@ -18,14 +21,16 @@ async def generate_video(
     background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
 ) -> GenerateResponse:
+    require_runtime_values("QDRANT_API_KEY")
+    if not is_task_configured("video_script"):
+        raise MissingProviderKey("No AI API key for video scripts is configured in MongoDB.")
+    settings = get_settings()
+    if settings.video_storage == "cloudinary":
+        require_runtime_values(*KEY_GROUPS["cloudinary"])
+    if settings.vmake_enabled:
+        require_runtime_values("VMAKE_API_KEY")
     if request.voice_language != "en-IN" or (request.caption_language or request.voice_language) != "en-IN":
-        from app.tts import sarvam
-
-        if not sarvam.is_configured():
-            raise HTTPException(
-                status_code=400,
-                detail="Hindi and Punjabi lessons need a Sarvam AI key (SARVAM_API_KEY) on the server.",
-            )
+        require_runtime_values("SARVAM_API_KEY")
     job = await job_queue.create_job(request, user_id=current_user["id"])
     background_tasks.add_task(job_queue.run_generation, job.job_id)
     logger.info(

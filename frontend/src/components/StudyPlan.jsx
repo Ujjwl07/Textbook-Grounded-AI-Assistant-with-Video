@@ -35,7 +35,7 @@ export const NCERT = {
 }
 // Chapters the textbook library has indexed (videos and quizzes work for these).
 // Physics Class 12 Part 2 (chapters 9-14) is not in the library yet.
-export const INDEXED_UPTO = { 'physics-12': 8 }
+export const INDEXED_UPTO = { 'physics-12': 14 }
 
 const SUBJECT_ICONS = {
   physics: <svg viewBox="0 0 48 48" fill="none"><ellipse cx="24" cy="24" rx="16" ry="6.5" stroke="currentColor" strokeWidth="2.4" /><ellipse cx="24" cy="24" rx="16" ry="6.5" stroke="currentColor" strokeWidth="2.4" transform="rotate(60 24 24)" /><ellipse cx="24" cy="24" rx="16" ry="6.5" stroke="currentColor" strokeWidth="2.4" transform="rotate(120 24 24)" /><circle cx="24" cy="24" r="4" fill="currentColor" /></svg>,

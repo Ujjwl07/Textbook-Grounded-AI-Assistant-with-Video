@@ -25,6 +25,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 
 from app.core.config import get_settings
+from app.core.runtime_keys import require_runtime_values
 from app.models.schemas import UserPublic
 from app.services.database import database
 
@@ -46,33 +47,27 @@ def _credentials_exception(detail: str = "Could not validate credentials") -> HT
 class AuthService:
     def __init__(self) -> None:
         self.settings = get_settings()
-        self._clerk: Optional[Clerk] = None
+        self._clerk: Optional[tuple[str, Clerk]] = None
 
     @property
     def clerk(self) -> Clerk:
-        if not self.settings.clerk_secret_key:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="CLERK_SECRET_KEY is not configured on the server",
-            )
-        if self._clerk is None:
-            self._clerk = Clerk(bearer_auth=self.settings.clerk_secret_key)
-        return self._clerk
+        (secret,) = require_runtime_values("CLERK_SECRET_KEY")
+        cached = self._clerk
+        if cached is None or cached[0] != secret:
+            cached = (secret, Clerk(bearer_auth=secret))
+            self._clerk = cached
+        return cached[1]
 
     # ---- Clerk session tokens -------------------------------------------------
 
     async def verify_clerk_token(self, token: str) -> str:
         """Verify a Clerk session token and return the Clerk user id (``sub``)."""
-        if not self.settings.clerk_secret_key:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="CLERK_SECRET_KEY is not configured on the server",
-            )
+        (secret,) = require_runtime_values("CLERK_SECRET_KEY")
         try:
             claims = await verify_token_async(
                 token,
                 VerifyTokenOptions(
-                    secret_key=self.settings.clerk_secret_key,
+                    secret_key=secret,
                     authorized_parties=self.settings.cors_origins or None,
                 ),
             )
@@ -190,6 +185,24 @@ async def get_current_user(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _credentials_exception("Not authenticated")
     return await auth_service.user_from_clerk_token(credentials.credentials)
+
+
+async def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
+    if not current_user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Administrator access required")
+    clerk_user = await auth_service.clerk.users.get_async(user_id=current_user["clerk_id"])
+    primary = next(
+        (address for address in clerk_user.email_addresses or []
+         if address.id == clerk_user.primary_email_address_id),
+        None,
+    )
+    if (
+        not primary
+        or primary.email_address.lower().strip() != current_user["email"]
+        or getattr(primary.verification, "status", None) != "verified"
+    ):
+        raise HTTPException(status_code=403, detail="A verified administrator email is required")
+    return current_user
 
 
 async def get_user_from_token(token: str) -> dict:

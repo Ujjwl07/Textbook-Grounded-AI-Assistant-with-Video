@@ -19,6 +19,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.services.runtime_key_store import load_keys_for_cli
 from app.core.config import get_settings  # noqa: E402
 from app.rag.scene_builder import build_scenes  # noqa: E402
 from app.tts.tts_generator import TTSGenerator  # noqa: E402
@@ -44,6 +45,7 @@ def describe(scenes: list) -> None:
 
 
 async def main() -> None:
+    await load_keys_for_cli()
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:

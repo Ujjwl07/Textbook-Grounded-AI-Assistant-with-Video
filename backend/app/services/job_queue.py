@@ -10,7 +10,8 @@ from app.models.schemas import GenerateRequest, JobState, JobStatus
 from app.rag.scene_builder import build_scenes
 from app.rag.retriever import retriever
 from app.llm.gemini_service import GeminiUnavailable, describe_gemini_failure, gemini_service
-from app.llm.llm_router import AllProvidersFailedError
+from app.llm.llm_router import AllProvidersFailedError, is_task_configured
+from app.core.runtime_keys import MissingProviderKey
 from app.services.database import database
 from app.services.storage import video_storage
 from app.services.websocket_manager import websocket_manager
@@ -219,6 +220,9 @@ class JobQueue:
         by the status endpoint, because a fallback nobody can see is exactly the
         silent fallback this pipeline removed.
         """
+        if not is_task_configured("video_script"):
+            raise MissingProviderKey("No AI API key for video scripts is configured in MongoDB.")
+
         # One job-level attempt: the LLM router already falls back across
         # Gemini -> Groq -> OpenRouter, so retrying here would only repeat that.
         try:

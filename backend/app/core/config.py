@@ -1,10 +1,12 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Literal
 
 from dotenv import load_dotenv
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.runtime_keys import KEY_GROUPS, require_runtime_values, runtime_value, runtime_values
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -20,18 +22,15 @@ class Settings(BaseSettings):
 
     mongodb_uri: str = "mongodb://localhost:27017"
     mongodb_db_name: str = "textbook_assistant"
-
-    # Clerk (sign-in / sign-up). The secret key verifies session tokens server-side.
-    clerk_secret_key: str = ""
+    runtime_keys_encryption_key: SecretStr = SecretStr("")
+    admin_bootstrap_email: str = ""
 
     # Signs the app's own short "media" tokens used for <video> streaming.
     jwt_secret_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24
 
-    cloudinary_cloud_name: str = ""
-    cloudinary_api_key: str = ""
-    cloudinary_api_secret: str = ""
+    video_storage: Literal["local", "cloudinary"] = "cloudinary"
     cloudinary_folder: str = "textbook-assistant/videos"
 
     video_output_dir: Path = BACKEND_DIR / "outputs" / "videos"
@@ -50,7 +49,6 @@ class Settings(BaseSettings):
     video_preset: str = "veryfast"
     # 0 = use every available core.
     video_threads: int = 0
-    vmake_api_key: str = ""
     vmake_enabled: bool = False
 
     # --- TTS / audio post-processing (Pallika) ---
@@ -59,7 +57,6 @@ class Settings(BaseSettings):
     audio_postprocess_enabled: bool = True
 
     qdrant_url: str = ""
-    qdrant_api_key: str = ""
     qdrant_collection: str = "textbook_chunks"
     embedding_model: str = "all-MiniLM-L6-v2"
 
@@ -72,8 +69,6 @@ class Settings(BaseSettings):
     topic_match_threshold: float = 0.40
 
     # --- LLM Integration (Google Gemini) ---
-    gemini_api_key: str = ""
-    gemini_pyq_api_keys: str = ""
     gemini_pyq_model: str = ""
     llm_provider: str = "gemini"
     llm_model: str = "gemini-3.6-flash"
@@ -93,7 +88,6 @@ class Settings(BaseSettings):
     # --- Sarvam AI: Sarvam-Translate (NCERT text -> Hindi/Punjabi) and the
     # Bulbul v3 voice for Indian-language narration. Without a key, lessons
     # can only be narrated and captioned in English.
-    sarvam_api_key: str = ""
     sarvam_base_url: str = "https://api.sarvam.ai"
 
     model_config = SettingsConfigDict(
@@ -106,12 +100,12 @@ class Settings(BaseSettings):
 
     @property
     def cloudinary_enabled(self) -> bool:
-        return bool(self.cloudinary_cloud_name and self.cloudinary_api_key and self.cloudinary_api_secret)
+        return self.video_storage == "cloudinary" and all(runtime_values(*KEY_GROUPS["cloudinary"]))
 
     @property
     def vmake_active(self) -> bool:
         """VMake backgrounds run only when a key is present AND the flag is on."""
-        return bool(self.vmake_enabled and self.vmake_api_key)
+        return bool(self.vmake_enabled and runtime_value("VMAKE_API_KEY"))
 
     @property
     def video_size(self) -> tuple:
@@ -119,11 +113,9 @@ class Settings(BaseSettings):
 
     @property
     def pyq_gemini_keys(self) -> List[str]:
-        """Comma-separated Gemini keys for PYQ extraction, falling back to GEMINI_API_KEY."""
-        keys = [k.strip() for k in self.gemini_pyq_api_keys.split(",") if k.strip()]
-        if keys:
-            return keys
-        return [self.gemini_api_key.strip()] if self.gemini_api_key.strip() else []
+        """Dedicated Gemini keys for PYQ extraction."""
+        (dedicated,) = require_runtime_values("GEMINI_PYQ_API_KEYS")
+        return [key.strip() for key in dedicated.split(",") if key.strip()]
 
     @model_validator(mode="after")
     def validate_security_settings(self):

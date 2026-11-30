@@ -16,10 +16,7 @@ Usage
 
 Environment
 -----------
-Set ``GEMINI_PYQ_API_KEYS`` in ``backend/.env`` as a comma-separated list of
-one or more free Gemini API keys (falls back to ``GEMINI_API_KEY``). The script
-rotates keys automatically when a key hits a 429 rate limit.
-"""
+Configure the `gemini-pyq` provider group in MongoDB before extracting PDFs.
 
 from __future__ import annotations
 
@@ -46,6 +43,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from app.core.config import get_settings  # noqa: E402
 from app.services.database import database  # noqa: E402
+from app.services.runtime_key_store import load_keys_for_cli  # noqa: E402
 from ncert_chapters import lookup_chapter  # noqa: E402
 
 logging.basicConfig(
@@ -103,7 +101,7 @@ class KeyPool:
     def __init__(self, keys: List[str]) -> None:
         if not keys:
             raise RuntimeError(
-                "No Gemini API key found. Set GEMINI_PYQ_API_KEYS (or GEMINI_API_KEY) in backend/.env."
+                "No Gemini API key found. Set GEMINI_PYQ_API_KEYS in MongoDB."
             )
         self.keys = keys
         self.index = 0
@@ -551,6 +549,7 @@ def main() -> None:
         sys.exit(1)
 
     model = settings.gemini_pyq_model or settings.llm_model or "gemini-2.5-flash"
+    asyncio.run(load_keys_for_cli())
     pool = KeyPool(settings.pyq_gemini_keys)
     logger.info("Using Gemini model %s with %d API key(s)", model, len(pool.keys))
 

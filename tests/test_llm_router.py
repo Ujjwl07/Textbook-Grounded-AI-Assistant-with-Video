@@ -51,8 +51,8 @@ class FakeProviders:
 
 @pytest.fixture
 def env(monkeypatch):
-    for name in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.setenv(name, f"test-key-for-{name.lower()}")
+    keys = {name: f"test-key-for-{name.lower()}" for name in router._key_names}
+    monkeypatch.setattr(router, "runtime_values", lambda *names: tuple(keys.get(name, "") for name in names))
     router.reset_state()
     clock = {"now": 1000.0}
     monkeypatch.setattr(router, "_clock", lambda: clock["now"])
@@ -63,7 +63,7 @@ def env(monkeypatch):
         clock["slept"] += seconds
 
     monkeypatch.setattr(router, "_sleep", fake_sleep)
-    yield monkeypatch, clock
+    yield monkeypatch, clock, keys
     router.reset_state()
 
 
@@ -76,7 +76,7 @@ def use(monkeypatch, script):
 # --- route order ------------------------------------------------------------
 
 def test_each_task_starts_with_its_first_provider(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {"gemini": ["script"], "groq": ["quiz", "label"]})
     assert call_llm("video_script", "p1") == "script"
     assert call_llm("quiz_generate", "p2") == "quiz"
@@ -94,7 +94,7 @@ def test_unknown_task_is_a_programming_error(env):
 # --- 429 -----------------------------------------------------------------------
 
 def test_429_switches_to_the_next_provider_immediately(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {
         "groq": [http_error(openai.RateLimitError, 429, "Rate limit reached", {"retry-after": "30"})],
         "gemini": ["from gemini"],
@@ -106,14 +106,14 @@ def test_429_switches_to_the_next_provider_immediately(env):
 
 
 def test_429_without_retry_after_uses_the_default_cooldown(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     use(monkeypatch, {"groq": [http_error(openai.RateLimitError, 429, "slow down")], "gemini": ["ok"]})
     call_llm("quiz_generate", "p")
     assert router.cooldown_remaining("groq") == pytest.approx(router.DEFAULT_COOLDOWN_SECONDS)
 
 
 def test_daily_quota_gets_a_long_cooldown(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     use(monkeypatch, {
         "groq": [http_error(openai.RateLimitError, 429, "Rate limit reached on tokens per day (TPD)")],
         "gemini": ["ok"],
@@ -123,7 +123,7 @@ def test_daily_quota_gets_a_long_cooldown(env):
 
 
 def test_a_provider_on_cooldown_is_skipped_until_it_expires(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     fake = use(monkeypatch, {
         "groq": [http_error(openai.RateLimitError, 429, "busy", {"retry-after": "60"}), "groq is back"],
         "gemini": ["gemini 1", "gemini 2"],
@@ -145,7 +145,7 @@ def test_a_provider_on_cooldown_is_skipped_until_it_expires(env):
     (openai.BadRequestError, 400),
 ])
 def test_400_401_403_raise_without_falling_back(env, cls, status):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {"groq": [http_error(cls, status, "bad key")], "gemini": ["should not be used"]})
     with pytest.raises(LLMRequestError) as info:
         call_llm("quiz_generate", "p")
@@ -156,7 +156,7 @@ def test_400_401_403_raise_without_falling_back(env, cls, status):
 # --- timeouts and 5xx ---------------------------------------------------------
 
 def test_timeout_gets_one_retry_on_the_same_provider(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     request = httpx.Request("POST", "https://example.test")
     fake = use(monkeypatch, {"gemini": [openai.APITimeoutError(request=request), "second try worked"]})
     assert call_llm("video_script", "p") == "second try worked"
@@ -164,7 +164,7 @@ def test_timeout_gets_one_retry_on_the_same_provider(env):
 
 
 def test_repeated_5xx_moves_on_after_one_retry(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {
         "gemini": [http_error(openai.InternalServerError, 503, "overloaded"),
                    http_error(openai.InternalServerError, 503, "overloaded")],
@@ -178,7 +178,7 @@ def test_repeated_5xx_moves_on_after_one_retry(env):
 # --- JSON mode -----------------------------------------------------------------
 
 def test_invalid_json_gets_one_repair_retry_on_the_same_provider(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {"groq": ['{"questions": [1, 2', '{"questions": [1, 2]}']})
     text = call_llm("quiz_generate", "p", json_mode=True)
     assert text == '{"questions": [1, 2]}'
@@ -188,14 +188,14 @@ def test_invalid_json_gets_one_repair_retry_on_the_same_provider(env):
 
 
 def test_json_still_invalid_after_repair_moves_to_the_next_provider(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {"groq": ["not json", "still not json"], "gemini": ['{"ok": true}']})
     assert call_llm("quiz_generate", "p", json_mode=True) == '{"ok": true}'
     assert fake.called() == ["groq", "groq", "gemini"]
 
 
 def test_fenced_json_counts_as_valid(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     use(monkeypatch, {"groq": ['```json\n{"type": "silly"}\n```']})
     assert "silly" in call_llm("mistake_analysis", "p", json_mode=True)
 
@@ -203,7 +203,7 @@ def test_fenced_json_counts_as_valid(env):
 # --- everything fails -----------------------------------------------------------
 
 def test_all_providers_failing_raises_with_each_reason(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     use(monkeypatch, {
         # A daily quota is never waited out, so nothing here is queued for.
         "groq": [http_error(openai.RateLimitError, 429, "Rate limit reached on requests per day (RPD)")],
@@ -219,17 +219,17 @@ def test_all_providers_failing_raises_with_each_reason(env):
 
 
 def test_providers_without_a_key_are_skipped(env):
-    monkeypatch, _ = env
-    monkeypatch.delenv("GROQ_API_KEY")
+    monkeypatch, _, keys = env
+    keys.pop("GROQ_API_KEY")
     fake = use(monkeypatch, {"gemini": ["ok"]})
     assert call_llm("quiz_generate", "p") == "ok"
     assert fake.called() == ["gemini"]
 
 
 def test_no_keys_at_all_raises_all_failed(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     for name in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(name)
+        keys.pop(name)
     use(monkeypatch, {})
     with pytest.raises(AllProvidersFailedError):
         call_llm("doubt_answer", "p")
@@ -238,7 +238,7 @@ def test_no_keys_at_all_raises_all_failed(env):
 # --- cache and limits ------------------------------------------------------------
 
 def test_repeated_prompt_is_served_from_cache_until_the_ttl(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     fake = use(monkeypatch, {"groq": ["answer 1", "answer 2"]})
     assert call_llm("quiz_generate", "same prompt") == "answer 1"
     assert call_llm("quiz_generate", "same prompt") == "answer 1"
@@ -248,7 +248,7 @@ def test_repeated_prompt_is_served_from_cache_until_the_ttl(env):
 
 
 def test_max_tokens_is_capped(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     seen = {}
 
     def fake(provider, model, messages, *, json_mode, max_tokens, timeout):
@@ -261,7 +261,7 @@ def test_max_tokens_is_capped(env):
 
 
 def test_groq_json_validate_failed_400_is_retried_then_falls_back(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     bad_json = http_error(openai.BadRequestError, 400,
                           "Failed to generate JSON. Please adjust your prompt. code: json_validate_failed")
     fake = use(monkeypatch, {"groq": [bad_json, bad_json], "gemini": ['{"ok": true}']})
@@ -270,7 +270,7 @@ def test_groq_json_validate_failed_400_is_retried_then_falls_back(env):
 
 
 def test_plain_400_still_does_not_fall_back(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     fake = use(monkeypatch, {"groq": [http_error(openai.BadRequestError, 400, "invalid model parameter")],
                              "gemini": ["unused"]})
     with pytest.raises(LLMRequestError):
@@ -282,7 +282,7 @@ def test_plain_400_still_does_not_fall_back(env):
 # --- request queue: bursts wait instead of failing ------------------------------
 
 def test_short_rate_limit_everywhere_waits_then_succeeds(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     fake = use(monkeypatch, {
         "groq": [http_error(openai.RateLimitError, 429, "busy", {"retry-after": "5"}), "after waiting"],
         "openrouter": [http_error(openai.RateLimitError, 429, "busy", {"retry-after": "10"})],
@@ -294,7 +294,7 @@ def test_short_rate_limit_everywhere_waits_then_succeeds(env):
 
 
 def test_daily_quota_is_never_waited_out(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     daily = lambda: http_error(openai.RateLimitError, 429, "Rate limit reached on requests per day (RPD)")
     use(monkeypatch, {"groq": [daily()], "openrouter": [daily()], "gemini": [daily()]})
     with pytest.raises(AllProvidersFailedError):
@@ -303,9 +303,9 @@ def test_daily_quota_is_never_waited_out(env):
 
 
 def test_queue_gives_up_after_the_task_max_wait(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(name)
+        keys.pop(name)
     limited = lambda: http_error(openai.RateLimitError, 429, "busy", {"retry-after": "30"})
     use(monkeypatch, {"groq": [limited(), limited()]})
     with pytest.raises(AllProvidersFailedError) as info:
@@ -315,7 +315,7 @@ def test_queue_gives_up_after_the_task_max_wait(env):
 
 
 def test_tokens_per_minute_budget_spills_to_the_next_provider(env):
-    monkeypatch, _ = env
+    monkeypatch, _, keys = env
     monkeypatch.setitem(router.LIMITS, "groq", {"concurrency": 4, "tpm": 1500})
     fake = use(monkeypatch, {"groq": ["first"], "gemini": ["second"]})
     assert call_llm("quiz_generate", "x" * 2000) == "first"        # ~1,800 tokens: allowed into an empty window
@@ -324,9 +324,9 @@ def test_tokens_per_minute_budget_spills_to_the_next_provider(env):
 
 
 def test_only_provider_out_of_tokens_waits_for_the_window(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(name)
+        keys.pop(name)
     monkeypatch.setitem(router.LIMITS, "groq", {"concurrency": 4, "tpm": 1000})
     fake = use(monkeypatch, {"groq": ["one", "two"]})
     assert call_llm("mistake_analysis", "a" * 3000) == "one"
@@ -336,7 +336,7 @@ def test_only_provider_out_of_tokens_waits_for_the_window(env):
 
 
 def test_hard_failures_are_not_retried_while_queuing(env):
-    monkeypatch, clock = env
+    monkeypatch, clock, keys = env
     request = httpx.Request("POST", "https://example.test")
     fake = use(monkeypatch, {
         "groq": [http_error(openai.RateLimitError, 429, "busy", {"retry-after": "3"}), "groq ok"],
@@ -353,9 +353,9 @@ def test_concurrency_limit_queues_simultaneous_calls(monkeypatch):
     import threading
     import time as real_time
 
-    for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GROQ_API_KEY", "test-key-for-groq_api_key")
+    monkeypatch.setattr(router, "runtime_values", lambda *names: tuple(
+        "test-key-for-groq_api_key" if name == "GROQ_API_KEY" else "" for name in names
+    ))
     router.reset_state()
     monkeypatch.setattr(router, "_clock", real_time.monotonic)
     monkeypatch.setattr(router, "_sleep", real_time.sleep)
