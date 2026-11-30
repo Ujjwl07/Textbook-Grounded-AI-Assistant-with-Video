@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { generateQuiz, getNextQuestion, submitQuiz } from '../services/api'
-import AuthIcons from '../components/AuthIcons'
 
 const DIFFICULTY = {
   EASY: { label: 'Easy', dot: '#16a34a', text: '#15803d' },
@@ -29,78 +28,26 @@ function DiffTag({ level, subject }) {
   )
 }
 
-function Backdrop() {
+function PracticeCard({ subject }) {
+  const [index, setIndex] = useState(() => Math.max(0, SAMPLE.findIndex(item => item.s.toLowerCase() === subject)))
+  const [answer, setAnswer] = useState(null)
+  const item = SAMPLE[index]
   return (
-    <>
-      <AuthIcons />
-      <div className="gl-glow a" aria-hidden="true" />
-      <div className="qz-glow-b" aria-hidden="true" />
-      <div aria-hidden="true">
-        <div className="gl-sci p1">
-          <svg viewBox="0 0 48 48" fill="none">
-            <g className="gl-spin">
-              <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#a78bfa" strokeWidth="2.2" />
-              <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#8b5cf6" strokeWidth="2.2" transform="rotate(60 24 24)" />
-              <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#c4b5fd" strokeWidth="2.2" transform="rotate(120 24 24)" />
-            </g>
-            <circle cx="24" cy="24" r="5" fill="url(#au-gNuc)" />
-          </svg>
-        </div>
-        <div className="gl-sci p2"><svg><use href="#au-ic-flask" /></svg></div>
-        <div className="gl-sci p3"><svg><use href="#au-ic-dna" /></svg></div>
-        <div className="gl-sci p4"><svg><use href="#au-ic-cell" /></svg></div>
-        <div className="gl-sci p5"><svg><use href="#au-ic-play" /></svg></div>
-        <div className="gl-sci p6"><svg><use href="#au-ic-book" /></svg></div>
-        <span className="gl-spark s1">✦</span>
-        <span className="gl-spark s2">✦</span>
-        <span className="gl-spark s3">✦</span>
-      </div>
-    </>
-  )
-}
-
-function QuizPreview({ count }) {
-  const [i, setI] = useState(0)
-  const [reveal, setReveal] = useState(false)
-  const [cycle, setCycle] = useState(0)
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setReveal(true); return undefined }
-    const t = setInterval(() => { setI((x) => (x + 1) % SAMPLE.length); setCycle((c) => c + 1) }, 3400)
-    return () => clearInterval(t)
-  }, [])
-  useEffect(() => {
-    setReveal(false)
-    const t = setTimeout(() => setReveal(true), 700)
-    return () => clearTimeout(t)
-  }, [i])
-  const item = SAMPLE[i]
-  return (
-    <div className="gl-panel qz-panel" aria-label="Sample quiz question">
-      <div className="gl-pv-head">
-        <span className="gl-label gl-label-tight">Quiz preview</span>
-        <span className="qz-live"><i /> adapts live</span>
-      </div>
-      <div className="qz-top">
-        <div className="qz-prog">
-          <div className="qz-pl"><span>Question 1 of {count}</span><span>{Math.round(100 / count)}%</span></div>
-          <div className="qz-bar"><i style={{ width: `${100 / count}%` }} /></div>
-        </div>
-        <svg className="qz-timer" viewBox="0 0 46 46" aria-hidden="true">
-          <circle cx="23" cy="23" r="19" fill="none" stroke="var(--db-track, #eceef3)" strokeWidth="5" />
-          <circle key={cycle} className="qz-timer-ring" cx="23" cy="23" r="19" fill="none" stroke="var(--gl-red)" strokeWidth="5" strokeLinecap="round" strokeDasharray="119" transform="rotate(-90 23 23)" />
-        </svg>
-      </div>
-      <DiffTag level={item.d} subject={item.s} />
-      <div className="qz-question">{item.q}</div>
-      <div className="qz-opts">
-        {item.o.map((txt, k) => (
-          <div key={txt} className={`qz-opt${reveal && k === item.a ? ' correct' : ''}`}>
-            <span className="qz-k">{'ABCD'[k]}</span><span className="qz-tx">{txt}</span><span className="qz-mark">✓</span>
-          </div>
+    <aside className="practice-card" aria-label="Sample question">
+      <header><span>Practice card</span><span>{item.s}</span></header>
+      <h2>{item.q}</h2>
+      <div className="practice-answers">
+        {item.o.map((option, i) => (
+          <button key={option} type="button" disabled={answer !== null}
+            data-correct={answer !== null && i === item.a}
+            onClick={() => setAnswer(i)}><span>{'ABCD'[i]}</span>{option}</button>
         ))}
       </div>
-      <div className="qz-foot"><span aria-hidden="true">🎯</span><span>Difficulty <b>adapts to your answers</b> · every question comes from <b>your NCERT textbook</b>.</span></div>
-    </div>
+      <footer>
+        <span role="status">{answer === null ? 'Try a sample answer' : answer === item.a ? 'Correct answer' : `Answer: ${item.o[item.a]}`}</span>
+        {!subject && <button type="button" onClick={() => { setIndex((index + 1) % SAMPLE.length); setAnswer(null) }}>Next card →</button>}
+      </footer>
+    </aside>
   )
 }
 
@@ -206,20 +153,11 @@ export default function QuizPage() {
   if (phase === 'setup') {
     return (
       <div className="gl-page qz-page">
-        <Backdrop />
-        <div className="gl-wrap">
-          <div className="gl-eyebrow">🧠 Adaptive · grounded in NCERT</div>
-          <h1 className="gl-h1">
-            Take a{' '}
-            <span className="gl-u">
-              <span className="gl-g">Quiz</span>
-              <svg viewBox="0 0 160 16" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M3 11C40 3 120 3 157 9" /></svg>
-            </span>
-          </h1>
-          <p className="gl-lede">Enter any NCERT topic. Questions come straight from your textbook and adapt to how you’re doing. No video needed first.</p>
 
-          <div className="gl-grid">
+        <div className="gl-wrap">
+          <div className="practice-layout">
             <form className="gl-panel qz-panel" onSubmit={handleStart}>
+              <h1>Quiz <em>workbook.</em></h1>
               <label className="gl-label" htmlFor="qz-topic">Topic</label>
               <div className="gl-topicwrap">
                 <svg className="gl-ti" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
@@ -253,7 +191,7 @@ export default function QuizPage() {
                 ))}
               </div>
 
-              {error && <div className="search-error" role="alert"><span>⚠️</span> {error}</div>}
+              {error && <div className="search-error" role="alert">{error}</div>}
 
               <button type="submit" className="gl-gen" disabled={topic.trim().length < 2}>
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 3l14 9-14 9V3z" fill="#fff" /></svg>
@@ -262,7 +200,7 @@ export default function QuizPage() {
               <p className="gl-hint">Questions start at your current level and get harder or easier as you answer.</p>
             </form>
 
-            <QuizPreview count={count} />
+            <PracticeCard key={subject} subject={subject} />
           </div>
         </div>
       </div>
@@ -273,7 +211,7 @@ export default function QuizPage() {
   if (phase === 'loading') {
     return (
       <div className="gl-page qz-page">
-        <Backdrop />
+
         <div className="qz-center">
           <div className="gl-panel qz-panel qz-state" role="status">
             <div className="qz-spinner" aria-hidden="true" />
@@ -288,10 +226,10 @@ export default function QuizPage() {
   if (phase === 'error') {
     return (
       <div className="gl-page qz-page">
-        <Backdrop />
+
         <div className="qz-center">
           <div className="gl-panel qz-panel qz-state">
-            <div className="qz-big" aria-hidden="true">😕</div>
+
             <h2>No quiz this time</h2>
             <p>{error}</p>
             <button type="button" onClick={again} className="gl-gen"><span>Try again</span></button>
@@ -309,13 +247,13 @@ export default function QuizPage() {
     const good = pct >= 60
     return (
       <div className="gl-page qz-page">
-        <Backdrop />
+
         <div className="qz-center qz-center-wide">
           <div className="gl-panel qz-panel qz-state qz-result">
             {/* Left: the score. Right: what it means and what to do next. Two
                 columns keep the whole result on one screen, no scrolling. */}
             <div className="qz-res-left">
-              <div className="qz-big" aria-hidden="true">{good ? '🎉' : '📚'}</div>
+
               <h2>Quiz complete!</h2>
               <p className="qz-result-topic">{quiz.topic}</p>
               <div className="qz-score">
@@ -363,7 +301,7 @@ export default function QuizPage() {
 
   return (
     <div className="gl-page qz-page">
-      <Backdrop />
+
       <div className="qz-center">
         <div className="gl-panel qz-panel qz-live-card">
           <div className="qz-top">
@@ -398,12 +336,12 @@ export default function QuizPage() {
 
           {confirmed && (
             <div className={`qz-foot qz-explain ${feedback.correct ? 'ok' : 'bad'}`} aria-live="polite">
-              <span aria-hidden="true">{feedback.correct ? '✅' : '❌'}</span>
+
               <span><b>{feedback.correct ? 'Correct.' : 'Not quite.'}</b> {feedback.explanation}</span>
             </div>
           )}
 
-          {error && <div className="search-error" role="alert"><span>⚠️</span> {error}</div>}
+          {error && <div className="search-error" role="alert">{error}</div>}
 
           {!confirmed ? (
             <button type="button" className="gl-gen" onClick={handleConfirm} disabled={selected === null || busy}>

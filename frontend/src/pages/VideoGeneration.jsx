@@ -126,9 +126,15 @@ function GenerationStatus({ jobId }) {
   return (
     <div className="vg-page">
       <nav className="vg-crumb" aria-label="Lesson navigation"><Link to="/search">Search</Link></nav>
-      <header className="vg-head">
-        <h1>{headline}</h1>
-        {topic && <p>{topic}</p>}
+      <header className={`vg-cover cover-${String(subject || '').toLowerCase()}`}>
+        <div className="vg-cover-copy">
+          {course && <p>{course}</p>}
+          <h1>{topic || headline}</h1>
+          {topic && <span role="status">{headline}</span>}
+        </div>
+        <div className="studio-print" aria-hidden="true">
+          {Array.from({ length: 14 }, (_, i) => <i key={i} style={{ '--turn': i }} />)}
+        </div>
       </header>
 
       {failed || unavailable ? (
@@ -149,7 +155,7 @@ function GenerationStatus({ jobId }) {
               {finished ? (
                 <div className="vg-ready">
                   <div>
-                    <h2 id="vg-status-title">Ready to watch</h2>
+                    <h2 id="vg-status-title">Generation complete</h2>
                     {elapsed && <p>Generated in {elapsed}</p>}
                   </div>
                   <Link className="vg-button" to={`/watch/${jobId}`}>Watch lesson <span aria-hidden="true">→</span></Link>
@@ -207,7 +213,7 @@ function StageList({ stepTimes, stepIndex, saving, finished }) {
           return (
             <li key={key} className={active ? 'active' : complete ? 'complete' : undefined}
               aria-current={active ? 'step' : undefined}>
-              <span className="vg-step-marker" aria-hidden="true" />
+              <span className="vg-step-marker" aria-hidden="true">{complete ? '✓' : index + 1}</span>
               <span>{label}</span>
               <span className="vg-step-state">{active ? 'In progress' : complete ? (stepTimes[key] != null ? formatTime(stepTimes[key]) : 'Done') : 'Waiting'}</span>
             </li>

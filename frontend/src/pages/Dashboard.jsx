@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useUser } from '@clerk/react'
 import { useAuth } from '../contexts/AuthContext'
 import { generateVideo, getDashboard, getQuizHistory, listVideos } from '../services/api'
-import AuthIcons from '../components/AuthIcons'
 
 const SUBJECTS = [
   { value: 'physics', label: 'Physics', color: 'var(--db-phys)' },
@@ -69,35 +68,12 @@ function StatusBadge({ status }) {
   )
 }
 
-function FloatingScience() {
-  return (
-    <div aria-hidden="true">
-      <div className="gl-sci p1">
-        <svg viewBox="0 0 48 48" fill="none">
-          <g className="gl-spin">
-            <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#a78bfa" strokeWidth="2.2" />
-            <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#8b5cf6" strokeWidth="2.2" transform="rotate(60 24 24)" />
-            <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#c4b5fd" strokeWidth="2.2" transform="rotate(120 24 24)" />
-          </g>
-          <circle cx="24" cy="24" r="5" fill="url(#au-gNuc)" />
-        </svg>
-      </div>
-      <div className="gl-sci p2"><svg><use href="#au-ic-flask" /></svg></div>
-      <div className="gl-sci p3"><svg><use href="#au-ic-dna" /></svg></div>
-      <div className="gl-sci p4"><svg><use href="#au-ic-cell" /></svg></div>
-      <div className="gl-sci p5"><svg><use href="#au-ic-play" /></svg></div>
-      <div className="gl-sci p6"><svg><use href="#au-ic-book" /></svg></div>
-      <span className="gl-spark s1">✦</span>
-      <span className="gl-spark s2">✦</span>
-      <span className="gl-spark s3">✦</span>
-    </div>
-  )
-}
-
 export default function Dashboard() {
   const { user } = useAuth()
   const { user: clerkUser } = useUser()
   const nav = useNavigate()
+  const [view, setView] = useState('Library')
+  const [subjectFilter, setSubjectFilter] = useState('all')
   const [data, setData] = useState(null)
   const [videos, setVideos] = useState([])
   const [attempts, setAttempts] = useState([])
@@ -193,6 +169,8 @@ export default function Dashboard() {
   const mistakeCounts = MISTAKES.map((m) => ({ ...m, count: wrong.filter((a) => (a.mistake_type || 'conceptual') === m.key).length }))
   const latestVideoFor = (topic) => videos.find((v) => v.status === 'completed' && (v.topic || '').toLowerCase() === (topic || '').toLowerCase())
 
+  const visibleVideos = videos.filter(v => subjectFilter === 'all' || v.subject?.toLowerCase() === subjectFilter)
+
   async function retry(v) {
     setRetrying(v.job_id)
     try {
@@ -209,23 +187,24 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="db-page">
-      <AuthIcons />
-      <div className="gl-glow a" aria-hidden="true" />
-      <div className="db-glow-b" aria-hidden="true" />
-      <FloatingScience />
-
+    <div className="db-page study-dashboard">
       <div className="db-wrap">
-        <h1 className="gl-h1 db-h1">
-          Welcome back,{' '}
-          <span className="gl-u">
-            <span className="gl-g">{firstName}</span>
-            <svg viewBox="0 0 300 16" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M3 11C80 3 230 3 297 9" /></svg>
-          </span>
-        </h1>
-        <p className="gl-lede">Your learning progress at a glance.</p>
+        <header className="study-header">
+          <div><p>{firstName}’s dashboard</p><h1>Study <em>library.</em></h1>
+          <Link to="/search" className="study-create">Create a lesson <span aria-hidden="true">↗</span></Link></div>
+          <div className="study-books" role="group" aria-label="Filter library by subject">
+            {SUBJECTS.map(({value, label}) => (
+              <button type="button" key={value} className={`study-book cover-${value}`}
+                aria-label={`Show ${label} lessons`} aria-pressed={view === 'Library' && subjectFilter === value}
+                onClick={() => { setView('Library'); setSubjectFilter(value) }}>
+                <span className="studio-print" aria-hidden="true">{Array.from({length: 12}, (_, i) => <i key={i} style={{'--turn': i}} />)}</span>
+                <strong>{label}</strong>
+              </button>
+            ))}
+          </div>
+        </header>
 
-        {error && <div className="search-error db-error" role="alert"><span>⚠️</span> {error}</div>}
+        {error && <div className="search-error db-error" role="alert">{error}</div>}
 
         {/* Stat tiles */}
         <div className="db-kpis">
@@ -259,9 +238,13 @@ export default function Dashboard() {
           </div>
         </div>
 
+        <nav className="study-views" aria-label="Dashboard sections">
+          {['Library', 'Progress'].map(item => <button type="button" key={item} aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}
+        </nav>
+        {view === 'Progress' && <>
         <div className="db-cols">
           <section className="db-panel" aria-labelledby="db-mastery">
-            <h2 className="db-ph" id="db-mastery">📊 Subject mastery</h2>
+            <h2 className="db-ph" id="db-mastery">Subject mastery</h2>
             {mastery.map((m) => (
               <div key={m.value} className="db-mrow" style={{ '--mc': m.color }}>
                 <div className="db-mtop"><span className="db-nm"><i />{m.label}</span><span className="db-pct">{m.pct}%</span></div>
@@ -275,7 +258,7 @@ export default function Dashboard() {
           </section>
 
           <section className="db-panel" aria-labelledby="db-week">
-            <h2 className="db-ph" id="db-week">🔥 This week</h2>
+            <h2 className="db-ph" id="db-week">This week</h2>
             <div className="db-week">
               {week.map((d) => (
                 <div key={d.key} className={`db-day${d.today ? ' today' : ''}`} title={`${d.label}: ${d.count} lesson${d.count === 1 ? '' : 's'}`}>
@@ -286,7 +269,7 @@ export default function Dashboard() {
             </div>
             <p className="db-msub db-week-note">
               {todayCount > 0
-                ? <>You generated <b>{todayCount} lesson{todayCount === 1 ? '' : 's'}</b> today. Keep your streak alive! 🔥</>
+                ? <>You generated <b>{todayCount} lesson{todayCount === 1 ? '' : 's'}</b> today. Keep your streak alive!</>
                 : <>No lessons yet today. <Link to="/search">Generate one</Link> to keep your streak alive.</>}
             </p>
           </section>
@@ -295,7 +278,7 @@ export default function Dashboard() {
         {/* Performance + recent questions */}
         <div className="db-two">
           <section className="db-panel" aria-labelledby="db-perf">
-            <h2 className="db-ph" id="db-perf">📈 Performance report</h2>
+            <h2 className="db-ph" id="db-perf">Performance report</h2>
             {quizzes.length === 0 ? (
               <div className="db-mini-empty">
                 <p>Your quiz scores will appear here.</p>
@@ -324,7 +307,7 @@ export default function Dashboard() {
           </section>
 
           <section className="db-panel" aria-labelledby="db-recent">
-            <h2 className="db-ph" id="db-recent">🕑 Recent questions</h2>
+            <h2 className="db-ph" id="db-recent">Recent questions</h2>
             {attempts.length === 0 ? (
               <div className="db-mini-empty"><p>Questions you answer will be listed here.</p></div>
             ) : (
@@ -347,10 +330,10 @@ export default function Dashboard() {
 
         {/* Mistake analysis */}
         <section className="db-panel db-mistakes" aria-labelledby="db-mist">
-          <h2 className="db-ph" id="db-mist">🔎 Mistake analysis</h2>
+          <h2 className="db-ph" id="db-mist">Mistake analysis</h2>
           {wrong.length === 0 ? (
             <div className="db-mini-empty">
-              <p>{attempts.length ? 'No mistakes yet. Nice work! 🎯' : 'Once you take a quiz, wrong answers are sorted here by kind so you know what to revise.'}</p>
+              <p>{attempts.length ? 'No mistakes yet. Nice work!' : 'Once you take a quiz, wrong answers are sorted here by kind so you know what to revise.'}</p>
             </div>
           ) : (
             <>
@@ -401,42 +384,43 @@ export default function Dashboard() {
           )}
         </section>
 
-        <section className="db-panel db-videos" aria-labelledby="db-vids">
-          <h2 className="db-ph" id="db-vids">🎬 Your videos</h2>
-          {loaded && videos.length === 0 ? (
+        </>}
+        {view === 'Library' && <section className="db-panel db-videos" aria-labelledby="db-vids">
+          <h2 className="db-ph" id="db-vids">{subjectFilter === 'all' ? 'All lessons' : SUBJECTS.find(s => s.value === subjectFilter).label + ' lessons'}</h2>
+          {subjectFilter !== 'all' && <button className="study-reset" onClick={() => setSubjectFilter('all')}>Show all lessons</button>}
+          {!loaded ? <p role="status">Loading lessons…</p> : visibleVideos.length === 0 ? (
             <div className="db-empty">
-              <span aria-hidden="true">📹</span>
-              <p>No videos yet. Start by searching a topic!</p>
-              <Link to="/search" className="gl-gen db-empty-btn"><span>Search topics</span></Link>
+
+              <p>No lessons here yet.</p>
+              <Link to={subjectFilter === 'all' ? '/search' : `/search?subject=${subjectFilter}`} className="study-create"><span>Search topics</span></Link>
             </div>
           ) : (
             <div className="db-vids">
-              {videos.map((v) => {
+              {visibleVideos.map((v) => {
                 const subj = (v.subject || 'general').toLowerCase()
                 const live = v.status === 'running' || v.status === 'queued'
                 const to = v.status === 'completed' ? `/watch/${v.job_id}` : live ? `/generate/${v.job_id}` : null
                 const Title = to ? Link : 'div'
                 return (
-                  <div key={v.job_id} className="db-vid" style={{ '--vc': subjectColor(subj) }}>
-                    <div className="db-thumb" aria-hidden="true"><div className="db-tg" /><span className="db-pr" /></div>
+                  <div key={v.job_id} className="library-lesson">
                     <div className="db-vmeta">
-                      <span className="db-pill">{subj.toUpperCase()}{v.class_level ? ` · CLASS ${v.class_level}` : ''}</span>
-                      {(v.orientation === 'portrait' || v.duration_seconds) && (
-                        <span className="db-pill db-pill-ghost">
-                          {v.orientation === 'portrait' ? 'REEL' : 'VIDEO'}
-                          {v.duration_seconds ? ` · ${v.duration_seconds < 60 ? `${v.duration_seconds} SEC` : `${v.duration_seconds / 60} MIN`}` : ''}
-                        </span>
-                      )}
                       <Title className="db-vtitle" {...(to ? { to } : {})}>{v.topic || 'Untitled'}</Title>
+                      <p className="library-details">{[
+                        subj.charAt(0).toUpperCase() + subj.slice(1),
+                        v.class_level && `Class ${v.class_level}`,
+                        v.orientation === 'portrait' ? 'Reel' : v.duration_seconds ? 'Video' : null,
+                        v.duration_seconds > 0 && (v.duration_seconds < 60 ? `${v.duration_seconds} sec` : `${v.duration_seconds / 60} min`),
+                      ].filter(Boolean).join(' · ')}</p>
                       {v.status === 'failed' && v.message && <div className="db-verr" title={v.error || v.message}>{v.message}</div>}
                     </div>
                     <div className="db-vright">
                       <StatusBadge status={v.status} />
-                      {v.status === 'completed' && <Link to={`/watch/${v.job_id}`} className="db-act">▶ Watch</Link>}
-                      {live && <Link to={`/generate/${v.job_id}`} className="db-act">View progress</Link>}
+                      {v.status === 'completed' && <Link to={`/watch/${v.job_id}`} className="library-action watch" aria-label={`Watch ${v.topic || 'lesson'}`}>Watch <span aria-hidden="true">→</span></Link>}
+                      {live && <Link to={`/generate/${v.job_id}`} className="library-action">View progress</Link>}
                       {v.status === 'failed' && (
-                        <button type="button" className="db-act" onClick={() => retry(v)} disabled={retrying === v.job_id}>
-                          {retrying === v.job_id ? '↻ Retrying…' : '↻ Retry'}
+                        <button type="button" className="library-action" aria-label={`Retry ${v.topic || 'lesson'}`} onClick={() => retry(v)} disabled={retrying === v.job_id}>
+                          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6" /></svg>
+                          {retrying === v.job_id ? 'Retrying…' : 'Retry'}
                         </button>
                       )}
                     </div>
@@ -445,7 +429,7 @@ export default function Dashboard() {
               })}
             </div>
           )}
-        </section>
+        </section>}
       </div>
     </div>
   )
