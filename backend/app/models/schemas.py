@@ -96,6 +96,9 @@ class QuizGenerateRequest(BaseModel):
     subject: Optional[str] = Field(default=None, max_length=80)
     class_level: Optional[str] = Field(default=None, max_length=40)
     num_questions: int = Field(default=5, ge=3, le=10)
+    # "mixed": textbook questions with some PYQs; "pyq": real previous-year
+    # questions only (the textbook fills in if the chapter has too few).
+    mode: Literal["mixed", "pyq"] = "mixed"
 
 
 class QuizQuestionPublic(BaseModel):
@@ -105,6 +108,10 @@ class QuizQuestionPublic(BaseModel):
     difficulty: str
     question: str
     options: Dict[str, str]
+    # "pyq" for a real previous-year question, which the quiz labels with its
+    # exam and year ("NEET 2020"); "gemini" / "rule_based" for textbook ones.
+    source: Optional[str] = None
+    pyq_label: Optional[str] = None
 
 
 class QuizStartResponse(BaseModel):
@@ -115,6 +122,22 @@ class QuizStartResponse(BaseModel):
     total: int
     generator: str
     notes: List[str] = Field(default_factory=list)
+    # Exam and year of each previous-year question in the quiz ("NEET 2021");
+    # empty when the chapter has no stored PYQs.
+    pyq_labels: List[str] = Field(default_factory=list)
+    mode: str = "mixed"
+
+
+class PyqChapter(BaseModel):
+    """A chapter with stored previous-year questions the quiz can use."""
+
+    class_level: str
+    subject: str
+    chapter_number: int
+    chapter_name: str
+    count: int
+    min_year: Optional[int] = None
+    max_year: Optional[int] = None
 
 
 class QuizSummary(BaseModel):

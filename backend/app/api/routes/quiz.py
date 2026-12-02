@@ -13,8 +13,10 @@ from app.models.schemas import (
     QuizSubmitRequest,
     QuizSubmitResponse,
     QuizSummary,
+    PyqChapter,
 )
 from app.quiz.rule_based import LETTERS
+from app.quiz import pyq
 from app.quiz.service import QuizUnavailable, generate_quiz
 from app.services.adaptive_engine import adaptive_engine
 from app.quiz.mistakes import classify_by_rule, classify_with_gemini
@@ -35,6 +37,21 @@ async def _lesson_for_job(job_id: str, user_id: str) -> dict:
     if lesson.get("user_id") != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot use another user's video")
     return lesson
+
+
+@router.get("/pyq-chapters", response_model=list[PyqChapter])
+async def list_pyq_chapters(
+    subject: str | None = None,
+    current_user: dict = Depends(get_current_user),
+) -> list[PyqChapter]:
+    """Chapters that have real previous-year questions stored, for a PYQ quiz."""
+    try:
+        rows = await pyq.chapters(subject)
+    except Exception as exc:
+        logger.warning("Could not list PYQ chapters: %s", exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="The previous-year questions could not be loaded right now.") from exc
+    return [PyqChapter(**row) for row in rows]
 
 
 @router.post("/generate", response_model=QuizStartResponse)
@@ -63,7 +80,9 @@ async def generate_quiz_for_topic(
         )
 
     try:
-        quiz = await generate_quiz(topic, subject, class_level, request.num_questions)
+        quiz = await generate_quiz(
+            topic, subject, class_level, request.num_questions, pyq_only=request.mode == "pyq"
+        )
     except QuizUnavailable as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
@@ -85,6 +104,8 @@ async def generate_quiz_for_topic(
             "source_quote": q.source_quote,
             "source": q.source,
             "kind": q.kind,
+            # Exam, year and id of a real previous-year question; None otherwise.
+            "pyq": q.meta if q.source == "pyq" else None,
         }
         for q in quiz.questions
     ]
@@ -98,7 +119,9 @@ async def generate_quiz_for_topic(
             "class_level": quiz.class_level,
             "job_id": request.job_id,
             "generator": quiz.generator,
+            "mode": request.mode,
             "notes": quiz.notes,
+            "pyq_labels": quiz.pyq_labels,
             "total": len(question_docs),
         },
         question_docs,
@@ -116,6 +139,8 @@ async def generate_quiz_for_topic(
         total=len(question_docs),
         generator=quiz.generator,
         notes=quiz.notes,
+        pyq_labels=quiz.pyq_labels,
+        mode=request.mode,
     )
 
 
@@ -158,6 +183,8 @@ async def next_quiz_question(
                 difficulty=adaptive_engine.normalise_difficulty(chosen.get("difficulty")),
                 question=chosen["question"],
                 options=chosen["options"],
+                source=chosen.get("source"),
+                pyq_label=(chosen.get("pyq") or {}).get("label"),
             ),
         )
 

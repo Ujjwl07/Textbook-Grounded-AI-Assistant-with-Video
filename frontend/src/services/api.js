@@ -58,6 +58,11 @@ export async function generateQuiz(payload) {
   return api.post('/quiz/generate', payload, { timeout: 300000 })
 }
 
+export async function getPyqChapters(subject) {
+  // Chapters with real previous-year questions stored, for a PYQ-only quiz.
+  return api.get('/quiz/pyq-chapters', { params: subject ? { subject } : {} })
+}
+
 export async function getNextQuestion(quizId) {
   return api.get(`/quiz/${quizId}/next`)
 }

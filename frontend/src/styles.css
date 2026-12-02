@@ -3007,6 +3007,21 @@ a.db-vtitle:hover { color: var(--gl-red); }
 }
 :root[data-theme='dark'] .qz-difftag { color: var(--dc); }
 .qz-difftag i { width: 8px; height: 8px; border-radius: 50%; background: var(--dc); }
+.qz-pyqtag {
+  display: inline-flex; align-items: center; margin-bottom: 12px; padding: 5px 11px; border-radius: 999px;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.04em; color: #4338ca; background: color-mix(in srgb, #6366f1 15%, transparent);
+}
+:root[data-theme='dark'] .qz-pyqtag { color: #a5b4fc; }
+.qz-pyqline { margin: 0 0 12px; font-size: 13px; font-weight: 600; color: #4338ca; }
+.qz-pyqline b { font-weight: 800; }
+.qz-pyqchips { max-height: 132px; overflow-y: auto; }
+.qz-counts.qz-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.qz-modes .qz-cnt span { font-size: 16px; }
+.qz-pyqchips .qz-chip small { opacity: 0.6; font-weight: 600; }
+.qz-pyqline.none { color: var(--gl-faint); font-weight: 500; }
+:root[data-theme='dark'] .qz-pyqline:not(.none) { color: #a5b4fc; }
+.qz-question .math, .qz-tx .math, .qz-explain .math { font-size: 1.05em; }
+.qz-tx .katex-display, .qz-question .katex-display { margin: 0.3em 0; overflow-x: auto; overflow-y: hidden; }
 .qz-question { margin: 0 0 16px; font-weight: 700; font-size: 17px; line-height: 1.4; letter-spacing: -0.01em; color: var(--color-ink); }
 .qz-question-lg { font-size: clamp(18px, 2vw, 22px); }
 .qz-opts { display: flex; flex-direction: column; gap: 9px; }

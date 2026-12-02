@@ -14,6 +14,11 @@ Order of attempts
 3. Top up from the rule-based generator, which needs no network. If Gemini is
    down, slow or wrong, the whole quiz comes from here.
 
+Before the AI is asked, part of the quiz (``quiz_pyq_share``, 2 of 5 by
+default) is taken from real NEET previous-year questions of the topic's
+chapter (see ``app.quiz.pyq``); the AI and the rule-based generator then
+write only the rest. A chapter with no stored PYQs gets an all-textbook quiz.
+
 Each question records which generator wrote it, and the quiz records a note when
 it fell back, so the difference is visible rather than silent.
 """
@@ -30,7 +35,7 @@ from typing import Dict, List, Optional
 from app.core.config import get_settings
 from app.llm.gemini_service import GeminiUnavailable, describe_gemini_failure, gemini_service
 from app.llm.llm_router import AllProvidersFailedError, acall_llm, is_task_configured
-from app.quiz import rule_based
+from app.quiz import pyq, rule_based
 from app.quiz.rule_based import Question, citation_for
 from app.quiz.validation import _trigrams, _words, validate_item
 from app.rag.retriever import retriever
@@ -61,6 +66,8 @@ class GeneratedQuiz:
     questions: List[Question]
     generator: str           # "gemini" | "rule_based" | "mixed"
     notes: List[str] = field(default_factory=list)
+    # "NEET 2021", ... for each previous-year question in the quiz, in order.
+    pyq_labels: List[str] = field(default_factory=list)
 
 
 def mix_for(count: int) -> Dict[str, int]:
@@ -154,9 +161,13 @@ async def generate_quiz(
     subject: Optional[str] = None,
     class_level: Optional[str] = None,
     num_questions: int = DEFAULT_QUESTIONS,
+    pyq_only: bool = False,
 ) -> GeneratedQuiz:
+    """A quiz on ``topic``. ``pyq_only`` asks for real previous-year questions
+    only; when the chapter has fewer stored than wanted, the textbook fills the
+    rest (and a note says so), and with none at all it is a 404."""
     settings = get_settings()
-    if settings.quiz_llm_enabled and not is_task_configured("quiz_generate"):
+    if not pyq_only and settings.quiz_llm_enabled and not is_task_configured("quiz_generate"):
         raise QuizUnavailable("No AI API key for quizzes is configured in MongoDB.", 503)
     count = max(MIN_QUESTIONS, min(MAX_QUESTIONS, int(num_questions)))
     mix = mix_for(count)
@@ -199,8 +210,30 @@ async def generate_quiz(
     notes: List[str] = []
     questions: List[Question] = []
 
+    # ---- 0. Previous-year questions --------------------------------------
+    wanted_pyqs = count if pyq_only else pyq.share_for(count, settings.quiz_pyq_share)
+    pyq_questions = await pyq.find(subject, class_level, label, topic, wanted_pyqs)
+    if pyq_questions and pyq.same_chapter(topic, pyq_questions[0].meta.get("chapter", "")):
+        label = pyq_questions[0].meta["chapter"]  # the student named the chapter
+    if pyq_only and not pyq_questions:
+        raise QuizUnavailable(
+            f"No previous-year questions are stored for “{label}” yet. "
+            "Pick one of the listed chapters, or switch to a mixed quiz.",
+            404,
+        )
+    if pyq_only and len(pyq_questions) < count:
+        notes.append(
+            f"Only {len(pyq_questions)} previous-year question(s) are stored for {label}; "
+            "the rest are from the textbook."
+        )
+    elif pyq_questions and not pyq_only:
+        years = sorted({str(q.meta.get("label")) for q in pyq_questions})
+        notes.append(f"{len(pyq_questions)} question(s) are real previous-year questions ({', '.join(years)}).")
+    mix = pyq.take_from_mix(mix, len(pyq_questions))
+    textbook_count = count - len(pyq_questions)
+
     # ---- 1. Gemini ------------------------------------------------------
-    if settings.quiz_llm_enabled and is_task_configured("quiz_generate"):
+    if textbook_count and settings.quiz_llm_enabled and is_task_configured("quiz_generate"):
         try:
             items = await asyncio.wait_for(
                 _ask_gemini(topic, subject or "Science", class_level or "11", result.context_text, mix),
@@ -219,7 +252,7 @@ async def generate_quiz(
             dropped = len(items) - len(valid)
             if dropped:
                 notes.append(f"{dropped} AI-written question(s) failed the textbook-grounding check and were dropped.")
-            questions = _pick(valid, mix, count)
+            questions = _pick(valid, mix, textbook_count)
         except (GeminiUnavailable, AllProvidersFailedError, asyncio.TimeoutError) as exc:
             logger.warning(
                 "Quiz %r: AI status: %s - using the textbook text instead",
@@ -231,10 +264,10 @@ async def generate_quiz(
             notes.append("The AI could not produce a usable quiz, so these questions were built directly from the textbook text.")
 
     # ---- 2. Rule-based top-up ------------------------------------------
-    if len(questions) < count:
+    if len(questions) < textbook_count:
         have = Counter(q.difficulty for q in questions)
         need = {level: max(0, mix[level] - have[level]) for level in mix}
-        shortfall = count - len(questions)
+        shortfall = textbook_count - len(questions)
         # Ask for the full shortfall; generate() fills any difficulty it cannot.
         if sum(need.values()) < shortfall:
             need["MEDIUM"] += shortfall - sum(need.values())
@@ -248,6 +281,7 @@ async def generate_quiz(
         )
         questions.extend(extra[:shortfall])
 
+    questions = pyq_questions + questions
     if not questions:
         raise QuizUnavailable(
             f"There is not enough usable textbook text on “{topic}” to build a quiz. "
@@ -267,6 +301,7 @@ async def generate_quiz(
         questions=questions,
         generator=generator,
         notes=notes,
+        pyq_labels=[str(q.meta.get("label")) for q in pyq_questions],
     )
 
 

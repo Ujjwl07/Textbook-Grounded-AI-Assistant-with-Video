@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { generateQuiz, getNextQuestion, submitQuiz } from '../services/api'
+import { generateQuiz, getNextQuestion, getPyqChapters, submitQuiz } from '../services/api'
+import MathText from '../components/MathText'
 
 const DIFFICULTY = {
   EASY: { label: 'Easy', dot: '#16a34a', text: '#15803d' },
@@ -10,6 +11,7 @@ const DIFFICULTY = {
 
 const COUNTS = [[3, 'Quick'], [5, 'Standard'], [8, 'Deep'], [10, 'Full']]
 const SUBJECT_CHOICES = [['', 'Any'], ['physics', 'Physics'], ['chemistry', 'Chemistry'], ['biology', 'Biology']]
+const MODES = [['mixed', 'Mixed', 'Textbook + some PYQs'], ['pyq', 'PYQs only', 'Real NEET questions']]
 const SUGGESTED = ['Laws of Motion', 'Photosynthesis', 'Chemical Kinetics', 'Human Eye', 'The Mole Concept', 'Genetics']
 
 // Sample questions that cycle in the preview panel.
@@ -26,6 +28,16 @@ function DiffTag({ level, subject }) {
       <i />{d.label.toUpperCase()}{subject ? ` · ${subject.toUpperCase()}` : ''}
     </span>
   )
+}
+
+// Which previous-year questions this quiz holds, or that its chapter has none yet.
+function PyqLine({ labels, topic }) {
+  const list = labels || []
+  if (!list.length) {
+    return <p className="qz-pyqline none">No previous-year questions stored for {topic} yet · all questions are from the textbook</p>
+  }
+  const years = [...new Set(list)].join(', ')
+  return <p className="qz-pyqline">Includes {list.length} previous-year question{list.length > 1 ? 's' : ''}: <b>{years}</b></p>
 }
 
 function PracticeCard({ subject }) {
@@ -70,6 +82,9 @@ export default function QuizPage() {
   const [topic, setTopic] = useState('')
   const [count, setCount] = useState(5)
   const [subject, setSubject] = useState('')
+  const [mode, setMode] = useState('mixed')
+  const [pyqChapters, setPyqChapters] = useState(null)
+  const [pyqError, setPyqError] = useState(null)
   const [quiz, setQuiz] = useState(null)
   const [step, setStep] = useState(null)
   const [selected, setSelected] = useState(null)
@@ -113,10 +128,30 @@ export default function QuizPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId])
 
+  // The chapters that have PYQs are loaded the first time PYQs only is chosen.
+  useEffect(() => {
+    if (mode !== 'pyq' || pyqChapters) return
+    getPyqChapters()
+      .then((res) => setPyqChapters(res.data))
+      .catch((err) => setPyqError(errorText(err, 'Could not load the chapters with previous-year questions.')))
+  }, [mode, pyqChapters])
+
+  const chapterChoices = (pyqChapters || []).filter((c) => !subject || c.subject.toLowerCase() === subject)
+
+  function pickChapter(c) {
+    setTopic(c.chapter_name)
+    setSubject(c.subject.toLowerCase())
+  }
+
   function handleStart(e) {
     e.preventDefault()
     if (topic.trim().length < 2) return
-    start({ topic: topic.trim(), num_questions: count, ...(subject ? { subject } : {}) })
+    const chosen = (pyqChapters || []).find((c) => c.chapter_name === topic.trim())
+    start({
+      topic: topic.trim(), num_questions: count, mode,
+      ...(subject ? { subject } : {}),
+      ...(mode === 'pyq' && chosen ? { class_level: chosen.class_level } : {}),
+    })
   }
 
   async function handleConfirm() {
@@ -146,7 +181,9 @@ export default function QuizPage() {
   }
 
   function again() {
-    start(jobId ? { job_id: jobId, num_questions: count } : { topic: quiz.topic, num_questions: count, ...(quiz.subject ? { subject: quiz.subject } : {}) })
+    start(jobId
+      ? { job_id: jobId, num_questions: count }
+      : { topic: quiz.topic, num_questions: count, mode: quiz.mode || 'mixed', ...(quiz.subject ? { subject: quiz.subject } : {}), ...(quiz.class_level ? { class_level: quiz.class_level } : {}) })
   }
 
   // ---- setup -------------------------------------------------------------
@@ -158,20 +195,44 @@ export default function QuizPage() {
           <div className="practice-layout">
             <form className="gl-panel qz-panel" onSubmit={handleStart}>
               <h1>Quiz <em>workbook.</em></h1>
-              <label className="gl-label" htmlFor="qz-topic">Topic</label>
+              <span className="gl-label" id="qz-mode-label">Questions</span>
+              <div className="qz-counts qz-modes" role="radiogroup" aria-labelledby="qz-mode-label">
+                {MODES.map(([v, label, hint]) => (
+                  <button key={v} type="button" role="radio" aria-checked={mode === v} className={`qz-cnt${mode === v ? ' on' : ''}`} onClick={() => setMode(v)}>
+                    <span>{label}</span><small>{hint}</small>
+                  </button>
+                ))}
+              </div>
+
+              <label className="gl-label gl-mt" htmlFor="qz-topic">{mode === 'pyq' ? 'Chapter' : 'Topic'}</label>
               <div className="gl-topicwrap">
                 <svg className="gl-ti" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
                 <input
                   id="qz-topic" className="gl-topic qz-topic" value={topic} autoComplete="off"
                   onChange={(e) => setTopic(e.target.value)}
-                  placeholder="e.g. Photosynthesis, Laws of Motion, Chemical Kinetics"
+                  placeholder={mode === 'pyq' ? 'Pick a chapter below' : 'e.g. Photosynthesis, Laws of Motion, Chemical Kinetics'}
                 />
               </div>
-              <div className="gl-chips" aria-label="Suggested topics">
-                {SUGGESTED.map((t) => (
-                  <button key={t} type="button" className={`gl-chip qz-chip${topic === t ? ' on' : ''}`} onClick={() => setTopic(t)}>{t}</button>
-                ))}
-              </div>
+              {mode === 'pyq' ? (
+                <div className="gl-chips qz-pyqchips" aria-label="Chapters with previous-year questions">
+                  {pyqError && <span className="qz-pyqline none">{pyqError}</span>}
+                  {!pyqError && !pyqChapters && <span className="qz-pyqline none">Loading chapters…</span>}
+                  {chapterChoices.map((c) => (
+                    <button key={`${c.class_level}-${c.subject}-${c.chapter_name}`} type="button"
+                      className={`gl-chip qz-chip${topic === c.chapter_name ? ' on' : ''}`} onClick={() => pickChapter(c)}
+                      title={`Class ${c.class_level} ${c.subject} · ${c.count} PYQs${c.min_year ? `, ${c.min_year}–${c.max_year}` : ''}`}>
+                      {c.chapter_name} <small>· {c.count}</small>
+                    </button>
+                  ))}
+                  {pyqChapters && !chapterChoices.length && <span className="qz-pyqline none">No previous-year questions stored for this subject yet.</span>}
+                </div>
+              ) : (
+                <div className="gl-chips" aria-label="Suggested topics">
+                  {SUGGESTED.map((t) => (
+                    <button key={t} type="button" className={`gl-chip qz-chip${topic === t ? ' on' : ''}`} onClick={() => setTopic(t)}>{t}</button>
+                  ))}
+                </div>
+              )}
 
               <span className="gl-label gl-mt" id="qz-count-label">Number of questions</span>
               <div className="qz-counts" role="radiogroup" aria-labelledby="qz-count-label">
@@ -195,9 +256,11 @@ export default function QuizPage() {
 
               <button type="submit" className="gl-gen" disabled={topic.trim().length < 2}>
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 3l14 9-14 9V3z" fill="#fff" /></svg>
-                <span>Start {count}-Question Quiz</span>
+                <span>Start {count}-Question {mode === 'pyq' ? 'PYQ ' : ''}Quiz</span>
               </button>
-              <p className="gl-hint">Questions start at your current level and get harder or easier as you answer.</p>
+              <p className="gl-hint">{mode === 'pyq'
+                ? 'Real NEET previous-year questions from the chapter, each marked with its exam year.'
+                : 'Questions start at your current level and get harder or easier as you answer.'}</p>
             </form>
 
             <PracticeCard key={subject} subject={subject} />
@@ -215,7 +278,7 @@ export default function QuizPage() {
         <div className="qz-center">
           <div className="gl-panel qz-panel qz-state" role="status">
             <div className="qz-spinner" aria-hidden="true" />
-            <h2>Building your quiz…</h2>
+            <h2>{mode === 'pyq' ? 'Picking previous-year questions…' : 'Building your quiz…'}</h2>
             <p>Picking questions from your textbook. This usually takes under half a minute; when many students are starting quizzes at once, you may wait in a short queue.</p>
           </div>
         </div>
@@ -311,12 +374,17 @@ export default function QuizPage() {
             </div>
           </div>
 
+          <PyqLine labels={quiz.pyq_labels} topic={quiz.topic} />
+
           <div className="qz-meta">
             <DiffTag level={q.difficulty} subject={quiz.subject} />
+            {q.source === 'pyq' && (
+              <span className="qz-pyqtag" title="A real question from a past exam paper">{q.pyq_label || 'NEET'} · PYQ</span>
+            )}
             <span className="qz-topicname">{quiz.topic}</span>
           </div>
 
-          <h2 className="qz-question qz-question-lg">{q.question}</h2>
+          <h2 className="qz-question qz-question-lg"><MathText text={q.question} /></h2>
 
           <div className="qz-opts" role="radiogroup" aria-label="Answer options">
             {Object.entries(q.options).map(([key, val]) => {
@@ -327,7 +395,7 @@ export default function QuizPage() {
               } else if (key === selected) cls += ' selected'
               return (
                 <button key={key} type="button" role="radio" aria-checked={selected === key} className={cls} onClick={() => !confirmed && setSelected(key)} disabled={confirmed}>
-                  <span className="qz-k">{key}</span><span className="qz-tx">{val}</span>
+                  <span className="qz-k">{key}</span><span className="qz-tx"><MathText text={val} /></span>
                   <span className="qz-mark">{confirmed && key === feedback.correct_option ? '✓' : confirmed && key === selected ? '✗' : ''}</span>
                 </button>
               )
@@ -337,7 +405,7 @@ export default function QuizPage() {
           {confirmed && (
             <div className={`qz-foot qz-explain ${feedback.correct ? 'ok' : 'bad'}`} aria-live="polite">
 
-              <span><b>{feedback.correct ? 'Correct.' : 'Not quite.'}</b> {feedback.explanation}</span>
+              <span><b>{feedback.correct ? 'Correct.' : 'Not quite.'}</b> <MathText text={feedback.explanation} /></span>
             </div>
           )}
 

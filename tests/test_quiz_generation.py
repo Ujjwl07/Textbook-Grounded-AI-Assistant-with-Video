@@ -196,7 +196,13 @@ def fake_env(monkeypatch):
     monkeypatch.setattr(service, "retriever", FakeRetriever())
     # Pretend an AI provider is configured; each test fakes the call itself.
     monkeypatch.setattr(service, "is_task_configured", lambda task: True)
+    # No stored PYQs unless a test adds some, so nothing reaches MongoDB.
+    monkeypatch.setattr(service.pyq, "find", _no_pyqs)
     return monkeypatch
+
+
+async def _no_pyqs(*args, **kwargs):
+    return []
 
 
 def run(coro):
@@ -381,6 +387,7 @@ def test_full_quiz_flow_over_http(api):
     assert summary["correct"] == correct == body["total"]
     assert summary["ability"] > 0
     assert summary["mastery"] is not None and summary["mastery"] > 0.5
+    assert body["pyq_labels"] == []  # no stored PYQs for this chapter
 
 
 def test_wrong_answers_lower_ability(api):
@@ -419,3 +426,236 @@ def test_unknown_topic_is_404_and_another_users_quiz_is_403(api):
     api.db.quizzes[quiz_id]["user_id"] = "someone-else"
     assert c.get(f"/api/quiz/{quiz_id}/next").status_code == 403
     assert c.get("/api/quiz/does-not-exist/next").status_code == 404
+
+
+# -- previous-year questions --------------------------------------------------
+
+from app.quiz import pyq  # noqa: E402
+
+CHAPTER = "Cell Cycle and Cell Division"
+
+
+def pyq_doc(n, year=2020, subtopic="Mitosis", chapter=CHAPTER, **overrides):
+    doc = {
+        "pyq_id": f"11-biology-ch10-q{n:03d}", "chapter_name": chapter, "class_level": "11",
+        "subject": "Biology", "exam": "NEET", "exam_tag": str(year), "year": year,
+        "question": f"Question {n} about {subtopic}: what is $2n$ in anaphase?",
+        "options": {"A": "one", "B": "two", "C": "three", "D": "four"}, "correct_option": "B",
+        "has_diagram": False, "question_image": None, "subtopic": subtopic, "question_number": n,
+    }
+    doc.update(overrides)
+    return doc
+
+
+@pytest.mark.parametrize("count,expected", [(3, 1), (5, 2), (8, 3), (10, 4)])
+def test_pyq_share(count, expected):
+    assert pyq.share_for(count, 0.4) == expected
+    assert pyq.share_for(count, 0) == 0
+
+
+def test_pyqs_take_medium_slots_first():
+    mix = service.mix_for(5)  # 2 EASY, 2 MEDIUM, 1 HARD
+    assert pyq.take_from_mix(mix, 2) == {"EASY": 2, "MEDIUM": 0, "HARD": 1}
+    assert pyq.take_from_mix(mix, 3) == {"EASY": 2, "MEDIUM": 0, "HARD": 0}
+    assert sum(pyq.take_from_mix(service.mix_for(10), 4).values()) == 6
+
+
+def test_unusable_pyqs_are_skipped():
+    bad = [
+        pyq_doc(1, correct_option=None),
+        pyq_doc(2, has_diagram=True),
+        pyq_doc(3, question_image="fig.png"),
+        pyq_doc(4, options={"A": "x", "B": "y", "C": "z"}),
+        pyq_doc(5, options={"A": "x", "B": "", "C": "z", "D": "w"}),
+        pyq_doc(6, chapter="Photosynthesis in Higher Plants"),
+    ]
+    assert pyq.pick(bad, "cell cycle", CHAPTER, 5) == []
+    assert len(pyq.pick(bad + [pyq_doc(7)], "cell cycle", CHAPTER, 5)) == 1
+
+
+def test_chapter_names_match_loosely():
+    assert pyq.same_chapter("Units and Measurement", "Units and Measurements")
+    assert pyq.same_chapter("Cell: The Unit of Life", "Cell - The Unit of Life")
+    assert not pyq.same_chapter("Plant Kingdom", "Animal Kingdom")
+
+
+def test_pyqs_on_the_asked_subtopic_come_first_and_years_vary():
+    docs = [pyq_doc(i, year=2015 + i % 3, subtopic="Meiosis") for i in range(6)]
+    docs += [pyq_doc(10 + i, year=2020 + i, subtopic="Mitosis") for i in range(3)]
+    chosen = pyq.pick(docs, "Mitosis", CHAPTER, 2, random.Random(1))
+    assert all(d["subtopic"] == "Mitosis" for d in chosen)
+    assert len({d["year"] for d in chosen}) == 2
+    # Asking for the chapter itself: any of its PYQs, preferring different years.
+    whole = pyq.pick(docs, CHAPTER, CHAPTER, 3, random.Random(2))
+    assert len(whole) == 3 and len({d["year"] for d in whole}) == 3
+
+
+def test_pyq_becomes_a_labelled_question_with_its_answer_intact():
+    q = pyq.to_question(pyq_doc(1, year=2020, exam_tag="2020-Covid", correct_option="C"))
+    assert q.source == "pyq" and q.kind == "pyq" and q.difficulty == "MEDIUM"
+    assert q.correct_option == "C" and q.options == ["one", "two", "three", "four"]
+    assert q.meta["label"] == "NEET 2020-Covid" and q.meta["year"] == 2020
+    assert "(C) three" in q.explanation and "NEET 2020-Covid" in q.citation
+
+
+def _pyqs(*years):
+    async def find(subject, class_level, chapter, topic, n):
+        assert chapter == CHAPTER and subject == "biology" and class_level == "11"
+        return [pyq.to_question(pyq_doc(i, year=y)) for i, y in enumerate(years[:n])]
+    return find
+
+
+def test_quiz_mixes_pyqs_with_textbook_questions(fake_env):
+    asked = {}
+
+    async def good(prompt, system):
+        asked["prompt"] = prompt
+        return json.dumps([good_item(question=f"Which structure do spindle fibres attach to? ({n})", difficulty=lvl)
+                           for n, lvl in enumerate(["EASY", "EASY", "HARD"])])
+
+    fake_env.setattr(service, "_llm", good)
+    fake_env.setattr(service.pyq, "find", _pyqs(2021, 2019, 2018))
+    quiz = run(service.generate_quiz("cell cycle", num_questions=5))
+    sources = [q.source for q in quiz.questions]
+    assert sources.count("pyq") == 2 and sources.count("gemini") == 3
+    assert "Write 3 multiple-choice questions" in asked["prompt"]
+    assert quiz.generator == "mixed"
+    assert any("previous-year" in note and "NEET 2019" in note for note in quiz.notes)
+
+
+def test_pyqs_still_used_when_the_ai_is_down(fake_env):
+    async def down(*args, **kwargs):
+        raise GeminiUnavailable("503")
+
+    fake_env.setattr(service, "_llm", down)
+    fake_env.setattr(service.pyq, "find", _pyqs(2022))
+    quiz = run(service.generate_quiz("cell cycle", num_questions=3))
+    assert [q.source for q in quiz.questions].count("pyq") == 1
+    assert "rule_based" in {q.source for q in quiz.questions}
+
+
+def test_quiz_turns_pyqs_off_with_a_zero_share(fake_env):
+    async def down(*args, **kwargs):
+        raise GeminiUnavailable("503")
+
+    fake_env.setattr(service, "_llm", down)
+    fake_env.setattr(service.pyq, "find", _pyqs(2022, 2021))
+    fake_env.setattr(service.get_settings(), "quiz_pyq_share", 0.0)
+    quiz = run(service.generate_quiz("cell cycle", num_questions=3))
+    assert "pyq" not in {q.source for q in quiz.questions}
+
+
+def test_pyq_load_failure_gives_an_all_textbook_quiz(monkeypatch):
+    class BrokenDB:
+        async def get_pyqs(self, **kwargs):
+            raise RuntimeError("MongoDB is down")
+
+    import app.services.database as database_module
+    monkeypatch.setattr(database_module, "database", BrokenDB())
+    assert run(pyq.find("biology", "11", CHAPTER, "cell cycle", 2)) == []
+
+
+def test_pyq_is_labelled_for_the_student_over_http(api):
+    api.monkeypatch.setattr(service.pyq, "find", _pyqs(2020))
+    c = api.client
+    started = c.post("/api/quiz/generate", json={"topic": "cell cycle", "num_questions": 3}).json()
+    assert started["pyq_labels"] == ["NEET 2020"]
+    quiz_id = started["quiz_id"]
+    seen = []
+    while True:
+        step = c.get(f"/api/quiz/{quiz_id}/next").json()
+        if step["done"]:
+            break
+        question = step["question"]
+        seen.append(question)
+        stored = next(q for q in api.db.questions if q["question_id"] == question["question_id"])
+        res = c.post("/api/quiz/submit", json={"question_id": question["question_id"],
+                                               "selected_option": stored["correct_option"]}).json()
+        if question["source"] == "pyq":
+            assert stored["pyq"]["pyq_id"] and stored["correct_option"] == "B"
+            assert "NEET 2020" in res["explanation"]
+    pyq_shown = [q for q in seen if q["source"] == "pyq"]
+    assert len(pyq_shown) == 1 and pyq_shown[0]["pyq_label"] == "NEET 2020"
+    assert all(q["pyq_label"] is None for q in seen if q["source"] != "pyq")
+
+
+# -- PYQ-only quizzes ---------------------------------------------------------
+
+def test_pick_fills_from_the_rest_of_the_chapter_when_few_match_the_topic():
+    docs = [pyq_doc(1, subtopic="Meiosis")] + [pyq_doc(10 + i, year=2014 + i, subtopic="Mitosis") for i in range(5)]
+    chosen = pyq.pick(docs, "Meiosis", CHAPTER, 4, random.Random(3))
+    assert len(chosen) == 4 and chosen[0]["subtopic"] == "Meiosis"
+
+
+def _down_llm(fake_env):
+    async def down(*args, **kwargs):
+        raise AssertionError("a full PYQ quiz must not call the AI")
+
+    fake_env.setattr(service, "_llm", down)
+
+
+def test_pyq_only_quiz_is_all_pyqs_and_skips_the_ai(fake_env):
+    _down_llm(fake_env)
+    fake_env.setattr(service.pyq, "find", _pyqs(2016, 2017, 2018, 2019, 2020))
+    quiz = run(service.generate_quiz("cell cycle", num_questions=5, pyq_only=True))
+    assert [q.source for q in quiz.questions] == ["pyq"] * 5
+    assert quiz.generator == "pyq" and len(quiz.pyq_labels) == 5 and not quiz.notes
+
+
+def test_pyq_only_quiz_with_too_few_pyqs_is_topped_up_and_says_so(fake_env):
+    async def down(*args, **kwargs):
+        raise GeminiUnavailable("503")
+
+    fake_env.setattr(service, "_llm", down)
+    fake_env.setattr(service.pyq, "find", _pyqs(2016, 2017))
+    quiz = run(service.generate_quiz("cell cycle", num_questions=5, pyq_only=True))
+    assert [q.source for q in quiz.questions].count("pyq") == 2
+    assert any("Only 2 previous-year" in note for note in quiz.notes)
+
+
+def test_pyq_only_quiz_on_a_chapter_without_pyqs_is_a_clear_404(fake_env):
+    with pytest.raises(service.QuizUnavailable) as err:
+        run(service.generate_quiz("cell cycle", num_questions=5, pyq_only=True))
+    assert err.value.status_code == 404 and "No previous-year questions" in err.value.message
+
+
+def test_a_topic_naming_a_pyq_chapter_wins_over_the_search(monkeypatch):
+    class DB:
+        async def get_pyqs(self, **kwargs):
+            return [pyq_doc(i, year=2015 + i, chapter="Biological Classification") for i in range(3)]
+
+    import app.services.database as database_module
+    monkeypatch.setattr(database_module, "database", DB())
+    found = run(pyq.find("biology", "11", "The Living World", "Biological Classification", 3))
+    assert len(found) == 3 and all(q.meta["chapter"] == "Biological Classification" for q in found)
+
+
+def test_pyq_chapter_list_counts_only_usable_questions(monkeypatch):
+    class DB:
+        async def get_pyqs(self, **kwargs):
+            return [pyq_doc(1, year=2016), pyq_doc(2, year=2022), pyq_doc(3, has_diagram=True),
+                    pyq_doc(4, chapter="Plant Kingdom", year=2019)]
+
+    import app.services.database as database_module
+    monkeypatch.setattr(database_module, "database", DB())
+    rows = run(pyq.chapters())
+    by_name = {r["chapter_name"]: r for r in rows}
+    assert by_name[CHAPTER]["count"] == 2
+    assert (by_name[CHAPTER]["min_year"], by_name[CHAPTER]["max_year"]) == (2016, 2022)
+    assert by_name["Plant Kingdom"]["count"] == 1
+
+
+def test_pyq_mode_over_http(api):
+    api.monkeypatch.setattr(service.pyq, "find", _pyqs(2016, 2017, 2018))
+    c = api.client
+    body = c.post("/api/quiz/generate", json={"topic": "cell cycle", "num_questions": 3, "mode": "pyq"}).json()
+    assert body["mode"] == "pyq" and body["generator"] == "pyq" and len(body["pyq_labels"]) == 3
+    assert c.post("/api/quiz/generate", json={"topic": "cell cycle", "mode": "nope"}).status_code == 422
+
+    async def rows(subject=None):
+        return [{"class_level": "11", "subject": "Biology", "chapter_number": 10, "chapter_name": CHAPTER,
+                 "count": 3, "min_year": 2016, "max_year": 2018}]
+
+    api.monkeypatch.setattr(service.pyq, "chapters", rows)
+    listed = c.get("/api/quiz/pyq-chapters").json()
+    assert listed[0]["chapter_name"] == CHAPTER and listed[0]["count"] == 3

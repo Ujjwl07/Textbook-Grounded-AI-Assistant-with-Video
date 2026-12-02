@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # Whole fallback chain including time queued for a free provider (llm_router
     # MAX_WAIT for quiz_generate is 180 s), not one request.
     quiz_llm_timeout_seconds: float = 240.0
+    # Share of each quiz taken from real NEET previous-year questions (MongoDB
+    # `pyqs`) of the topic's chapter: 0.4 gives 2 of 5. 0 turns PYQs off.
+    quiz_pyq_share: float = 0.4
 
     # --- Sarvam AI: Sarvam-Translate (NCERT text -> Hindi/Punjabi) and the
     # Bulbul v3 voice for Indian-language narration. Without a key, lessons
