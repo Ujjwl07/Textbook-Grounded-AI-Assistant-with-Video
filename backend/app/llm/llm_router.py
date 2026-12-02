@@ -110,9 +110,9 @@ PROVIDERS: Dict[str, dict] = {
 
 # Ordered fallback chain per task: (provider, model size).
 ROUTES: Dict[str, List[Tuple[str, str]]] = {
-    # Groq first: it answers in seconds. Gemini took 30-70 s per script, which alone
-    # breaks the 90-second target for a video.
-    "video_script": [("groq", "large"), ("gemini", "large"), ("openrouter", "large")],
+    # Gemini writes the script; Groq is the fallback. Gemini can take 30-70 s, so a
+    # video may then go past 90 seconds.
+    "video_script": [("gemini", "large"), ("groq", "large"), ("openrouter", "large")],
     # The large model checks best but shares its tokens-per-minute budget with the
     # script, so it may queue; the fast check has its own budget and never does.
     "video_check": [("groq", "large")],
