@@ -248,3 +248,25 @@ MongoDB as the `clerk` group. For initial setup or recovery from an invalid
 Clerk key, seed that encrypted record using trusted MongoDB access before
 signing in. In Swagger, replace it with a key from the same Clerk instance.
 The public Clerk publishable key and frontend API URLs are Vite build-time settings.
+
+### Animated lesson rendering
+
+The default segment encoder streams frames to FFmpeg and starts one encoding worker per lesson.
+Keep `VIDEO_PARALLEL=1` and VMake backgrounds disabled to use this path. Set
+`VIDEO_RENDER_WORKERS` to increase encoder concurrency after measuring peak memory.
+Intermediate animation frames use the video's temporary directory and are removed after assembly.
+Allow writable temporary storage on the backend worker.
+
+For Manim scenes on Debian/Ubuntu with Python 3.12, install the native build and media tools
+and create an isolated renderer environment during the image build:
+
+```sh
+apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libcairo2-dev libpango1.0-dev ffmpeg fonts-dejavu-core
+python -m venv /opt/lesson-manim
+/opt/lesson-manim/bin/pip install 'manim==0.19.0'
+```
+
+Set `MANIM_PYTHON=/opt/lesson-manim/bin/python` in the backend environment.
+Set `MPLCONFIGDIR` to a writable directory on read-only hosts. The backend keeps its own
+Python dependencies. Without Manim, the native force diagram and progressive slides still render.
+The render statistics include a `scene_renderers` entry per scene.

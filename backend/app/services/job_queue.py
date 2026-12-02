@@ -321,6 +321,10 @@ class JobQueue:
             scenes, job.scene_source = await self._build_scenes(
                 job, subject, class_level, retrieved_context
             )
+            from app.llm.scene_quality import improve_scenes
+
+            scenes = await improve_scenes(scenes, job.topic, retrieved_context,
+                                          written_by_ai=job.scene_source != "retrieval")
             job.scene_parts = [str(sc.get("part", "")) for sc in scenes]
             job.scene_titles = [str(sc.get("slide_title", "")) for sc in scenes]
 

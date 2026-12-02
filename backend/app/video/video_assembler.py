@@ -429,7 +429,7 @@ class VideoAssembler:
                                  report=lambda *a: None, timeline=None, voice_texts=None,
                                  caption_texts=None, voice_language="en-IN",
                                  caption_language="en-IN", pace=1.0) -> str:
-        """Render slides + audio here, then encode every segment in its own process
+        """Render slides + audio here, then encode the segments side by side
         and join them with FFmpeg's concat demuxer (no re-encode)."""
         from app.video.segment_encoder import concat_without_reencode, encode_segments_parallel
 
@@ -455,38 +455,24 @@ class VideoAssembler:
 
             if timeline is not None:
                 timeline.clear()
-                start = bookend
+                start = 0.0
                 for i, (scene, audio_result, duration) in enumerate(zip(scenes, audio_results, durations)):
                     timeline.append(self._timeline_entry(scene, start, duration, audio_result,
                                                          voice_texts[i], caption_texts[i]))
                     start += duration
 
             n_segments = len(scenes) + 2
-            workers = max(1, min(n_segments, (os.cpu_count() or 2) - 1))
-            threads = max(1, (os.cpu_count() or 1) // workers)
+            workers = max(1, min(n_segments, int(os.getenv("VIDEO_RENDER_WORKERS", "1"))))
+            threads = self.settings.video_threads or min(2, os.cpu_count() or 1)
             common = {"size": list(size), "fps": self.settings.video_fps,
                       "preset": self.settings.video_preset, "threads": threads,
                       "portrait": orientation == "portrait", "caption_language": caption_language}
 
-            jobs = []
-            with timer.time("slide_render"):
-                bookends = {
-                    "intro": {"part": "HOOK", "slide_title": f"NEET Preparation: {subject.title()}",
-                              "slide_bullets": ["Targeted Microlearning Module",
-                                                "Concept-focused review grounded in NCERT"],
-                              "visual_type": "none"},
-                    "outro": {"part": "NEET_ALERT", "slide_title": "Ready for the Challenge?",
-                              "slide_bullets": ["Proceed to the Quiz section.",
-                                                "Test your mastery of this concept now!"],
-                              "visual_type": "none"},
-                }
-                for name in ("intro", "outro"):
-                    path = str(temp_dir / f"{name}_slide.png")
-                    self.slide_renderer.render_scene_slide(bookends[name], path, orientation=orientation)
-                    bookends[name] = path
+            from app.video import doodle, manim_renderer, work_scene
+            from app.video.slide_generator import LANDSCAPE, LAYOUTS
 
-                jobs.append({**common, "kind": "bookend", "slide_path": bookends["intro"],
-                             "duration": bookend, "out_path": str(temp_dir / "seg_000.mp4")})
+            jobs, panels = [], []
+            with timer.time("slide_render"):
                 for i, scene in enumerate(scenes):
                     duration = durations[i]
                     report("render", i, len(scenes), f"Drawing scene {i + 1} of {len(scenes)}: {scene.get('slide_title', '')}")
@@ -497,11 +483,55 @@ class VideoAssembler:
                                  "animation_type": scene.get("animation_type"),
                                  "word_boundaries": audio_results[i].get("caption_words", []),
                                  "out_path": str(temp_dir / f"seg_{i + 1:03d}.mp4")})
-                jobs.append({**common, "kind": "bookend", "slide_path": bookends["outro"],
-                             "duration": bookend,
-                             "out_path": str(temp_dir / f"seg_{len(scenes) + 1:03d}.mp4")})
+                    if work_scene.matches(scene):
+                        jobs[-1]["work_diagram"] = True
+                        jobs[-1]["voice_words"] = audio_results[i].get("word_boundaries", [])
+                        continue
+                    if os.environ.get("VIDEO_AVATAR", "0") != "0":
+                        jobs[-1].update({"avatar": True, "narration": voice_texts[i],
+                                         "accent": list(self.slide_renderer.resolve_theme(scene)["accent"][:3])})
+                    spec = doodle.build_spec(scene, audio_results[i].get("caption_words", []), duration, orientation,
+                                             manim_renderer.PANEL_FPS)
+                    if spec:
+                        panels.append((jobs[-1], spec, scene, doodle.AREA[orientation][:2], i))
+                        continue
+                    vx0, vy0, vx1, vy1 = LAYOUTS.get(orientation, LANDSCAPE).visual
+                    spec = manim_renderer.build_spec(scene, self.slide_renderer.resolve_theme(scene), duration,
+                                                     (vx1 - vx0, vy1 - vy0), manim_renderer.PANEL_FPS, audio_results[i].get("caption_words", []))
+                    if spec:
+                        panels.append((jobs[-1], spec, scene, (vx0, vy0), i))
+            # Keep intermediate PNGs job-local so concurrent requests cannot collide.
+            cache = str(temp_dir / "animation")
+            with timer.time("manim"):
+                for job, spec, scene, origin, i in panels:
+                    report("render", i, len(scenes), f"Animating scene {i + 1}")
+                    frames = await asyncio.to_thread(manim_renderer.render_panel, spec, cache)
+                    if frames:
+                        # Same slide with an empty panel, for the animation to sit on.
+                        path = str(temp_dir / f"slide_{i}_base.png")
+                        self.slide_renderer.render_scene_slide({**scene, "visual_type": "none"}, path,
+                                                               orientation=orientation)
+                        job.update({"base_path": path, "panel_frames": frames, "panel_origin": list(origin),
+                                    "panel_fps": spec["fps"]})
 
-            logger.info("Encoding %s segments in %s processes (%s x264 threads each)",
+            # Preserve reviewed diagrams and figures when an animation is unavailable.
+            # Reveal successive points using the original layout and narration timing.
+            for i, (job, scene) in enumerate(zip(jobs, scenes)):
+                bullets = list(scene.get("slide_bullets") or [])[:3]
+                if job.get("panel_frames") or job.get("work_diagram") or len(bullets) < 2:
+                    continue
+                words = job["word_boundaries"]
+                builds = [(0, "")]
+                for k in range(1, len(bullets)):
+                    path = str(temp_dir / f"build_{i}_{k}.png")
+                    self.slide_renderer.render_scene_slide({**scene, "slide_bullets": bullets[:k]}, path, orientation=orientation)
+                    builds[-1] = (builds[-1][0], path)
+                    fraction = k / len(bullets)
+                    cue = words[int(len(words) * fraction)]["start"] if words else job["duration"] * fraction
+                    builds.append((cue, job["slide_path"]))
+                job["builds"] = builds
+
+            logger.info("Encoding %s segments, %s at a time (%s x264 threads each)",
                         len(jobs), workers, threads)
             report("render", len(scenes), len(scenes), "Slides ready")
             report("encode", 0, 100, f"Encoding {len(jobs)} segments in parallel")
@@ -527,6 +557,7 @@ class VideoAssembler:
                 "x264_preset": self.settings.video_preset,
                 "threads": threads,
                 "parallel_workers": workers,
+                "scene_renderers": ["work_diagram" if j.get("work_diagram") else "manim" if j.get("panel_frames") else "progressive_slide" if j.get("builds") else "lesson_slide" for j in jobs if j["kind"] == "scene"],
             })
             if video_duration:
                 stats["realtime_factor"] = round(stats["total_seconds"] / video_duration, 2)
