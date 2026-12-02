@@ -218,13 +218,6 @@ function SampleVideo() {
 /* ------------------------------------------------------------------ */
 /* Content                                                             */
 /* ------------------------------------------------------------------ */
-const STATS = [
-  ['1,200', '+', 'explainer videos'],
-  ['230', '', 'NCERT chapters'],
-  ['100', '%', 'cited to the book'],
-  ['48k', '', 'aspirants learning'],
-]
-
 const STEPS = [
   ['01', 'Choose', 'Choose your topic', 'Search any NCERT chapter: Biology, Physics or Chemistry, Class 11 and 12.', 'pick a chapter →'],
   ['02', 'Watch', 'Watch the explainer', 'A 3-minute annotated video breaks the concept down, with every line cited.', 'watch →'],
@@ -238,10 +231,9 @@ const FAQ = [
   ['Is the content really from NCERT?', 'Yes. Every script and quiz question is retrieved from the NCERT chapter text, and each lesson shows the exact source passage.'],
   ['Which subjects are covered?', 'Physics, Chemistry and Biology for Class 11 and 12: all NEET chapters, in official NCERT order.'],
   ['How long are the videos?', 'You choose: 30 seconds, 1, 2 or 5 minutes, as a 16:9 video or a 9:16 reel.'],
-  ['Can I use it for free?', 'Yes. Sign in and start generating lessons and quizzes right away.'],
 ]
 
-const PANELS = ['Intro', 'Thesis', 'Grounded', 'How it works', 'Features', 'Study Plan', 'Quiz', 'Progress', 'FAQ']
+const PANELS = ['Intro', 'Grounded', 'How it works', 'Features', 'Study Plan', 'Quiz', 'Progress', 'FAQ']
 
 
 /* ------------------------------------------------------------------ */
@@ -470,25 +462,7 @@ export default function LandingPage() {
               </div>
             </section>
 
-            {/* 02 · Thesis */}
-            <section className="hp hp-dark hp-thesis" aria-label="What TextbookAI does">
-              <div className="hp-in">
-                <p className="hs-statement rv">
-                  Every sentence a video says maps to a specific line in NCERT. Tap any claim to jump to the page it came
-                  from, so what you learn is <Marker>exactly what the exam tests.</Marker>
-                </p>
-                <div className="hs-stats rv">
-                  {STATS.map(([n, suf, label], i) => (
-                    <div key={label} className="hs-stat">
-                      <span className={`hs-stat-n${i === 0 ? ' boxed' : ''}`}>{n}<b>{suf}</b></span>
-                      <span className="hs-stat-l">{label}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-
-            {/* 03 · Grounded */}
+            {/* 02 · Grounded */}
             <section className="hp hp-grounded" aria-label="The grounded difference">
               <div className="hp-in hp-split">
                 <div className="rv">
@@ -517,7 +491,7 @@ export default function LandingPage() {
               </div>
             </section>
 
-            {/* 04 · How it works: three tall stripes */}
+            {/* 03 · How it works: three tall stripes */}
             <section className="hp hp-steps" aria-label="How it works">
               <div className="hs-steps-head hp-dark">
                 <Eyebrow>How it works</Eyebrow>
@@ -536,7 +510,7 @@ export default function LandingPage() {
               ))}
             </section>
 
-            {/* 05 · Features bento */}
+            {/* 04 · Features bento */}
             <section className="hp hp-features" aria-label="Features">
               <div className="hp-in">
                 <div className="rv">
@@ -562,12 +536,12 @@ export default function LandingPage() {
               </div>
             </section>
 
-            {/* 06 · Study plan: NCERT chapter trajectory */}
+            {/* 05 · Study plan: NCERT chapter trajectory */}
             <section className="hp hp-plan" aria-label="Study plan">
               <StudyPlan />
             </section>
 
-            {/* 07 · Quiz */}
+            {/* 06 · Quiz */}
             <section className="hp hp-quiz" aria-label="Try a question">
               <div className="hp-in hp-split">
                 <div className="rv">
@@ -580,7 +554,7 @@ export default function LandingPage() {
               </div>
             </section>
 
-            {/* 08 · Progress */}
+            {/* 07 · Progress */}
             <section className="hp hp-dark hp-progress" aria-label="Your progress">
               <div className="hp-in">
                 <div className="rv">
@@ -613,7 +587,7 @@ export default function LandingPage() {
               </div>
             </section>
 
-            {/* 09 · FAQ + sign-off */}
+            {/* 08 · FAQ + sign-off */}
             <section className="hp hp-faq" aria-label="Questions">
               <div className="hp-in hp-split">
                 <div className="rv">
