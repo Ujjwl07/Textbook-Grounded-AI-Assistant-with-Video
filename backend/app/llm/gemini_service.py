@@ -281,6 +281,17 @@ across the video makes every slide look identical.
   formula      {{"title": "..."}} plus a top-level "formula_latex"
   alert        {{"caption": "The trap, in a few words"}}
 
+For each scene where the retrieved passage describes a spatial relationship, transformation,
+transport, force, or causal change, also provide a "motion_diagram". This applies across physics,
+chemistry and biology. Depict the entities involved and what happens to them as the narrator speaks.
+Schema: {{"objects":[{{"label":"short textbook term","shape":"dot|block|ring|arrow","tone":"primary|contrast",
+"x":0.2,"y":0.4,"end_x":0.65,"end_y":0.4,"at":0.2,"cue":"one spoken word"}}]}}.
+Use 2-8 objects. Coordinates and at are fractions from 0 to 1. Space labels apart.
+Keep stationary entities at the same coordinates; arrows extend from start to end.
+Use the same object names and positions across related scenes. Use physical movement only
+where the source supports it. For plots, equations, or detailed anatomical figures prefer the
+appropriate existing visual and omit motion_diagram. Never invent measurements or relationships.
+
 The CONCEPT scene MUST also carry "animation_data", an animated diagram of THIS
 topic's own structure or mechanism, and an EXAMPLE scene may. Use one of:
 
@@ -398,6 +409,7 @@ Output ONLY the JSON object {{"scenes": [...]}} without any markdown wrappers or
                         "narration_text": str(s.get("narration_text", "")),
                         "visual_type": str(s.get("visual_type") or _DEFAULT_VISUAL.get(part, "checklist")),
                         "visual_data": s.get("visual_data") or {},
+                        "motion_diagram": s.get("motion_diagram"),
                         "animation_data": s.get("animation_data") if isinstance(s.get("animation_data"), dict) else None,
                         "formula_latex": s.get("formula_latex"),
                         "animation_type": str(s.get("animation_type", "fade_in")),

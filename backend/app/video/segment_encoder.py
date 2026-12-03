@@ -73,6 +73,22 @@ class _Frames:
                 logger.warning("Teacher avatar skipped: %s", exc)
 
     def _panel_at(self, t):
+        if self.job.get("vector_scene"):
+            from app.video.vector_scene import frame
+            self._panel_index = t
+            return frame(self.size, self.job["vector_scene"], t / self.job["duration"])
+        if self.job.get("motion_diagram"):
+            from app.video.concept_motion import frame
+            self._panel_index = t
+            return frame(self.size, self.job["motion_diagram"], t / self.job["duration"])
+        if "flower_stage" in self.job:
+            from app.video.flower_scene import frame
+            self._panel_index = t
+            return frame(self.size, self.job["flower_stage"], t / self.job["duration"])
+        if "electro_stage" in self.job:
+            from app.video.electrostatics import frame
+            self._panel_index = t
+            return frame(self.size, self.job["electro_stage"], t / self.job["duration"])
         if self.job.get("work_diagram"):
             from app.video.work_scene import angle_at, draw_frame
             angle = angle_at(t, self.job["duration"], self.job.get("voice_words", []))

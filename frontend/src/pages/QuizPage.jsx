@@ -296,7 +296,7 @@ export default function QuizPage() {
             <h2>No quiz this time</h2>
             <p>{error}</p>
             <button type="button" onClick={again} className="gl-gen"><span>Try again</span></button>
-            <Link to="/quiz" className="qz-secondary">Quiz on another topic</Link>
+            <Link to="/quiz" className="qz-secondary" onClick={() => { setError(null); setPhase('setup'); startedFor.current = null }}>Quiz on another topic</Link>
           </div>
         </div>
       </div>
@@ -348,7 +348,7 @@ export default function QuizPage() {
               </div>
 
               <button type="button" onClick={again} className="gl-gen"><span>New questions on this topic</span></button>
-              <Link to="/quiz" className="qz-secondary">Quiz on another topic</Link>
+              <Link to="/quiz" className="qz-secondary" onClick={() => { setError(null); setPhase('setup'); startedFor.current = null }}>Quiz on another topic</Link>
             </div>
           </div>
         </div>

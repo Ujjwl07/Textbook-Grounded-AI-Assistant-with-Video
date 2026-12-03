@@ -13,6 +13,12 @@ audio, so without it the karaoke subtitles drift ahead by the lead-in length.
 
 import asyncio
 import logging
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from aiohttp import ClientConnectionError
 
 import edge_tts
 from edge_tts.exceptions import NoAudioReceived
@@ -29,6 +35,21 @@ logger = logging.getLogger(__name__)
 # blip used to abort the whole video, so each scene is retried.
 SYNTHESIS_ATTEMPTS = 4
 RETRY_BASE_DELAY_SECONDS = 1.0
+
+
+def _mac_narration(text, output_path, pace):
+    from pydub import AudioSegment
+    from app.tts.sarvam import estimate_word_times
+
+    with tempfile.TemporaryDirectory() as directory:
+        audio = f"{directory}/voice.aiff"
+        subprocess.run(["say", "-v", "Samantha", "-r", str(round(175 * pace)), "-o", audio, "-f", "-"],
+                       input=text, text=True, check=True, timeout=120)
+        clip = AudioSegment.from_file(audio)
+        if len(clip) == 0:
+            raise RuntimeError("The local speech synthesizer produced empty audio.")
+        clip.export(output_path, format="mp3").close()
+        return estimate_word_times(text, 0, len(clip) / 1000)
 
 
 class TTSGenerator:
@@ -97,9 +118,13 @@ class TTSGenerator:
                     text_processed, config, output_path
                 )
                 break
-            except NoAudioReceived:
+            except (NoAudioReceived, ClientConnectionError, asyncio.TimeoutError):
                 if attempt == SYNTHESIS_ATTEMPTS:
-                    raise
+                    if sys.platform == "darwin" and shutil.which("say"):
+                        word_boundaries = await asyncio.to_thread(_mac_narration, text_processed, output_path, pace)
+                        config = {**config, "voice": "macOS/Samantha"}
+                        break
+                    return await self._generate_sarvam(text_processed, subject_key, output_path, "en-IN", pace)
                 delay = RETRY_BASE_DELAY_SECONDS * 2 ** (attempt - 1)
                 logger.warning(
                     "Edge-TTS returned no audio (attempt %s/%s), retrying in %.1fs",

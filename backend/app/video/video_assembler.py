@@ -468,7 +468,7 @@ class VideoAssembler:
                       "preset": self.settings.video_preset, "threads": threads,
                       "portrait": orientation == "portrait", "caption_language": caption_language}
 
-            from app.video import doodle, manim_renderer, work_scene
+            from app.video import concept_motion, doodle, manim_renderer, vector_scene, work_scene
             from app.video.slide_generator import LANDSCAPE, LAYOUTS
 
             jobs, panels = [], []
@@ -483,9 +483,25 @@ class VideoAssembler:
                                  "animation_type": scene.get("animation_type"),
                                  "word_boundaries": audio_results[i].get("caption_words", []),
                                  "out_path": str(temp_dir / f"seg_{i + 1:03d}.mp4")})
+                    if "flower_stage" in scene:
+                        jobs[-1]["flower_stage"] = scene["flower_stage"]
+                        continue
+                    if "electro_stage" in scene:
+                        jobs[-1]["electro_stage"] = scene["electro_stage"]
+                        continue
                     if work_scene.matches(scene):
                         jobs[-1]["work_diagram"] = True
                         jobs[-1]["voice_words"] = audio_results[i].get("word_boundaries", [])
+                        continue
+                    illustration = vector_scene.plan(scene, audio_results[i].get("word_boundaries", []), duration)
+                    if not illustration and not scene.get("image_path") and not scene.get("formula_latex") and not scene.get("motion_diagram"):
+                        illustration = vector_scene.process_plan(scene, audio_results[i].get("word_boundaries", []), duration)
+                    if illustration:
+                        jobs[-1]["vector_scene"] = illustration
+                        continue
+                    motion = concept_motion.plan(scene, audio_results[i].get("word_boundaries", []), duration)
+                    if motion and not scene.get("image_path") and not scene.get("formula_latex"):
+                        jobs[-1]["motion_diagram"] = motion
                         continue
                     if os.environ.get("VIDEO_AVATAR", "0") != "0":
                         jobs[-1].update({"avatar": True, "narration": voice_texts[i],
@@ -518,7 +534,7 @@ class VideoAssembler:
             # Reveal successive points using the original layout and narration timing.
             for i, (job, scene) in enumerate(zip(jobs, scenes)):
                 bullets = list(scene.get("slide_bullets") or [])[:3]
-                if job.get("panel_frames") or job.get("work_diagram") or len(bullets) < 2:
+                if job.get("vector_scene") or job.get("motion_diagram") or job.get("panel_frames") or job.get("work_diagram") or len(bullets) < 2:
                     continue
                 words = job["word_boundaries"]
                 builds = [(0, "")]
@@ -557,7 +573,7 @@ class VideoAssembler:
                 "x264_preset": self.settings.video_preset,
                 "threads": threads,
                 "parallel_workers": workers,
-                "scene_renderers": ["work_diagram" if j.get("work_diagram") else "manim" if j.get("panel_frames") else "progressive_slide" if j.get("builds") else "lesson_slide" for j in jobs if j["kind"] == "scene"],
+                "scene_renderers": ["vector_scene" if j.get("vector_scene") else "flower_diagram" if "flower_stage" in j else "concept_motion" if j.get("motion_diagram") else "charge_diagram" if "electro_stage" in j else "work_diagram" if j.get("work_diagram") else "manim" if j.get("panel_frames") else "progressive_slide" if j.get("builds") else "lesson_slide" for j in jobs if j["kind"] == "scene"],
             })
             if video_duration:
                 stats["realtime_factor"] = round(stats["total_seconds"] / video_duration, 2)

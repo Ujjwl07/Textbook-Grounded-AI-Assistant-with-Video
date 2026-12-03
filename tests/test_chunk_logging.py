@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 # Ensure backend directory is in path
@@ -10,7 +11,7 @@ if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
 
 from app.utils.chunk_logger import ChunkLogger, ExtractedChunk
-from app.rag.retriever import TextbookRetriever, RetrievalResult
+from app.rag.retriever import NCERTRetriever, RetrievedChunk, RetrievalResult
 from app.database.qdrant import QdrantDatabase
 from fastapi.testclient import TestClient
 from app.main import app
@@ -83,9 +84,9 @@ class TestChunkLogging(unittest.TestCase):
             self.assertIn(query, recent)
 
     def test_retriever_context_assembly(self):
-        retriever = TextbookRetriever()
+        retriever = NCERTRetriever()
         sample_chunks = [
-            ExtractedChunk(
+            RetrievedChunk(
                 score=0.9,
                 content="Cell is the basic structural and functional unit of life.",
                 class_level="9",
@@ -95,7 +96,7 @@ class TestChunkLogging(unittest.TestCase):
                 section="5.1 What are living organisms made of?",
             )
         ]
-        context = retriever.assemble_context(sample_chunks)
+        context = retriever.build_context(sample_chunks)
         self.assertIn("Class 9 Science", context)
         self.assertIn("Cell is the basic structural", context)
 
@@ -110,19 +111,22 @@ class TestChunkLogging(unittest.TestCase):
         self.assertIn("content", data)
 
         # Test database-status endpoint
-        res_status = client.get("/api/query/database-status")
+        with patch.object(QdrantDatabase, "get_collection_info", return_value={"collection_name": "textbook_chunks"}):
+            res_status = client.get("/api/query/database-status")
         self.assertEqual(res_status.status_code, 200)
         status_data = res_status.json()
         self.assertIn("collection_name", status_data)
 
         # Test query/ask endpoint
-        res_query = client.post(
+        with patch("app.api.routes.query.retriever.retrieve", return_value=RetrievalResult(query="What is photosynthesis?")):
+            res_query = client.post(
             "/api/query/ask",
             json={
                 "query": "What is photosynthesis?",
                 "subject": "Biology",
                 "class_level": "10",
                 "top_k": 3,
+                "generate_answer": False,
             },
         )
         self.assertEqual(res_query.status_code, 200)

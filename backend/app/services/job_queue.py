@@ -272,11 +272,14 @@ class JobQueue:
             # 1. Retrieve: search the NCERT corpus. On a worker thread so the
             # embedding model does not stall other requests and live updates.
             await self._step(job, "retrieve", "Searching the NCERT textbook corpus")
+            from app.video import flower_scene
+            flower = flower_scene.matches(job.topic) and (job.subject or "biology").lower() == "biology"
+            electro = job.topic.strip().casefold() == "electrostatics" and (job.subject or "physics").lower() == "physics"
             retrieval_res = await asyncio.to_thread(
                 retriever.retrieve,
-                query=job.topic,
+                query="Electric Charges and Fields: Coulomb’s law between point charges" if electro else job.topic,
                 subject=job.subject,
-                class_level=job.class_level,
+                class_level="12" if electro or flower else job.class_level,
                 caller=f"JobQueue:{job.job_id[:8]}",
                 log_to_file=True,
             )
@@ -318,13 +321,19 @@ class JobQueue:
             # 2. Script: the AI writes the scenes (with provider fallback).
             n_passages = len(job.sources)
             await self._step(job, "script", f"Writing the storyboard from {n_passages} textbook passage{'s' if n_passages != 1 else ''}")
-            scenes, job.scene_source = await self._build_scenes(
-                job, subject, class_level, retrieved_context
-            )
-            from app.llm.scene_quality import improve_scenes
+            if flower and job.duration_seconds == 60 and any(term in retrieved_context.casefold() for term in ("pollen", "fertilisation", "embryo sac")):
+                scenes, job.scene_source = flower_scene.storyboard(), "textbook_template"
+            elif electro and job.duration_seconds == 60 and "coulomb" in retrieved_context.casefold():
+                from app.video.electrostatics import storyboard
+                scenes, job.scene_source = storyboard(), "textbook_template"
+            else:
+                scenes, job.scene_source = await self._build_scenes(
+                    job, subject, class_level, retrieved_context
+                )
+                from app.llm.scene_quality import improve_scenes
 
-            scenes = await improve_scenes(scenes, job.topic, retrieved_context,
-                                          written_by_ai=job.scene_source != "retrieval")
+                scenes = await improve_scenes(scenes, job.topic, retrieved_context,
+                                              written_by_ai=job.scene_source != "retrieval")
             job.scene_parts = [str(sc.get("part", "")) for sc in scenes]
             job.scene_titles = [str(sc.get("slide_title", "")) for sc in scenes]
 

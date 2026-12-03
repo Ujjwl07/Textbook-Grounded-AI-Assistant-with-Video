@@ -201,6 +201,40 @@ def readable(scenes):
                                          str(scene.get("narration_text", "")))
 
 
+async def illustrate(scenes, topic, context):
+    """Plan visuals after script corrections, in small batches to avoid truncated JSON."""
+    from app.video import vector_scene
+
+    eligible = [(i, s) for i, s in enumerate(scenes)
+                if not s.get("image_path") and not s.get("formula_latex")
+                and not (isinstance(s.get("animation_data"), dict)
+                         and s["animation_data"].get("type") in ("plot", "orbit"))]
+    for offset in range(0, len(eligible), 2):
+        batch = eligible[offset:offset + 2]
+        script = [{"scene": i, "title": s.get("slide_title"), "speech": s.get("narration_text")} for i, s in batch]
+        prompt = (f"Illustrate these NCERT lesson scenes on {topic}. Show the mechanism named in the speech. "
+                  "For abstract concepts draw a comparison or structural relationship. "
+                  "The viewer should see the explanation with the sound muted. "
+                  "Use only facts supported by the passages. Return JSON {plans:[{scene,vector_scene}]}. "
+                  + vector_scene.FORMAT + "\nPassages: " + context[:4200] + "\nScript: " + json.dumps(script))
+        try:
+            raw, _ = await acall_llm("video_script", prompt, json_mode=True, max_tokens=3400,
+                                     system="You draw scientific teaching diagrams. Return only JSON.")
+            allowed = dict(batch)
+            for entry in _json(raw).get("plans", []):
+                if not isinstance(entry, dict) or type(entry.get("scene")) is not int:
+                    continue
+                target = allowed.get(entry["scene"])
+                if target is None:
+                    continue
+                candidate = entry.get("vector_scene")
+                if vector_scene.plan({"vector_scene": candidate}, [], 1):
+                    target["vector_scene"] = candidate
+        except Exception as exc:
+            logger.warning("Illustration planning unavailable (%s)", type(exc).__name__)
+            break
+
+
 async def improve_scenes(scenes, topic, context, written_by_ai=True):
     context = context or ""
     if written_by_ai:
@@ -219,4 +253,9 @@ async def improve_scenes(scenes, topic, context, written_by_ai=True):
             step()
         except Exception:
             logger.exception("A scene finishing step failed; continuing")
+    if context and is_task_configured("video_script"):
+        try:
+            await asyncio.wait_for(illustrate(scenes, topic, context), timeout=90)
+        except asyncio.TimeoutError:
+            logger.info("Illustration planning timed out; retaining completed illustrations")
     return scenes
